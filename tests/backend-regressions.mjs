@@ -550,6 +550,32 @@ try {
     assert.ok((await retrieve('标签')).length >= 1)
   })
 
+  await test('an observation read error cannot turn an append into a memory wipe', async (t) => {
+    const file = path.join(sandbox, 'memory', 'observations.jsonl')
+    const before = await fs.readFile(file)
+    const read = fs.readFile
+    t.mock.method(fs, 'readFile', (name, ...rest) => {
+      if (name === file) throw Object.assign(new Error('Disk read failed'), { code: 'EIO' })
+      return read(name, ...rest)
+    })
+    await assert.rejects(appendObservation({ text: 'Must not replace old observations' }), { code: 'EIO' })
+    assert.deepEqual(await read(file), before)
+  })
+
+  await test('recall requires evidence even for recent, important memories', async () => {
+    const workshop = await appendObservation({ text: 'My team runs the robotics workshops.', tags: ['C++', '机器人'] })
+    const secret = await appendObservation({ text: 'My private appointment is at noon.', importance: 5 })
+    for (const query of ['What are my workshop plans?', 'C++', '机器人', 'ｗｏｒｋｓｈｏｐ']) {
+      const hits = await retrieve(query)
+      assert.ok(hits.some(hit => hit.id === workshop.id))
+      assert.ok(!hits.some(hit => hit.id === secret.id))
+    }
+    for (const query of ['', 'What is my', '...?', 'unrelated volcanoes', '我的天气']) {
+      assert.deepEqual(await retrieve(query, { minScore: 0 }), [])
+    }
+    assert.equal((await retrieve('appointment'))[0].id, secret.id)
+  })
+
   await test('malformed screen blocklist config cannot break screen ingestion', async () => {
     await saveConfig({ screen: { enabled: true, blocklist: 5, excludeTitlePatterns: 'nope' } })
     globalThis.fetch = async () => Response.json({ choices: [{ message: { content: '{"activity":"回归测试","signals":[]}' } }] })

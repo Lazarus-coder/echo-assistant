@@ -586,11 +586,12 @@ try {
   await test('chat streams expose only recall IDs in metadata, completed replies and failed replies', async () => {
     const file = path.join(dataDir, 'memory', 'observations.jsonl')
     const before = await fs.readFile(file, 'utf8').catch(() => '')
-    const fact = { id: 'fact_orchid', text: 'Synthetic orchid recall text', kind: 'fact', importance: 5, status: 'active', last_seen: new Date().toISOString() }
+    const fact = { id: 'fact_orchid', text: 'Synthetic orchid status report', kind: 'fact', importance: 5, status: 'active', last_seen: new Date().toISOString() }
     try {
       assert.equal((await patch('settings', { config: { memory: { inject: true, extract: false } } })).status, 200)
       await fs.writeFile(file, JSON.stringify(fact) + '\n')
-      for (const prompt of ['Orchid fixture', 'STATUS:failed']) {
+      for (const prompt of ['Orchid fixture', 'STATUS:failed', 'Unrelated volcanoes']) {
+        const expected = prompt === 'Unrelated volcanoes' ? [] : [{ id: fact.id }]
         const conv = await (await post('conversations', { title: 'Fixture' })).json()
         const response = await post('chat', { conversationId: conv.id, userText: prompt })
         assert.equal(response.status, 200)
@@ -599,12 +600,12 @@ try {
         const events = [...stream.matchAll(/^data: (.+)$/gm)].map((match) => JSON.parse(match[1]))
         const meta = events.find((ev) => ev.type === 'meta')
         assert.equal(Object.hasOwn(meta, 'system'), false)
-        assert.deepEqual(meta.memory, [{ id: fact.id }])
+        assert.deepEqual(meta.memory, expected)
         const terminal = events.findLast((ev) => ['error', 'done'].includes(ev.type))
         assert.equal(terminal.type, prompt === 'STATUS:failed' ? 'error' : 'done')
-        assert.deepEqual((terminal.assistant ?? terminal.message).recalled, [{ id: fact.id }])
+        assert.deepEqual((terminal.assistant ?? terminal.message).recalled, expected)
         const saved = JSON.parse(await fs.readFile(path.join(dataDir, 'conversations', conv.id + '.json'), 'utf8'))
-        assert.equal(saved.messages.at(-1).recalled[0].text, fact.text)
+        assert.equal(saved.messages.at(-1).recalled[0]?.text, expected.length ? fact.text : undefined)
       }
     } finally {
       await fs.writeFile(file, before)
