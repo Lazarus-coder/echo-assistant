@@ -35,6 +35,7 @@ func temporaryCaptureFile() throws -> URL {
 
 struct Summary {
     var ok = false
+    var reminderRevision: Int?
     var unread = 0
     var proactiveToday = 0
     var loops = 0
@@ -61,6 +62,7 @@ struct Summary {
     init(_ j: [String: Any]?) {
         guard let j, j["ok"] as? Bool == true else { return }
         ok = true
+        reminderRevision = j["reminderRevision"] as? Int
         unread = j["unread"] as? Int ?? 0
         proactiveToday = j["proactiveToday"] as? Int ?? 0
         loops = j["loops"] as? Int ?? 0
@@ -179,7 +181,7 @@ func jpegBase64(_ image: NSImage, maxEdge: CGFloat = 1280, quality: CGFloat = 0.
     return data.base64EncodedString()
 }
 
-private func localRequest(_ path: String, query: [URLQueryItem] = [], method: String, body: [String: Any]?, timeout: TimeInterval) -> URLRequest {
+func localRequest(_ path: String, query: [URLQueryItem] = [], method: String, body: [String: Any]?, timeout: TimeInterval) -> URLRequest {
     let endpoint = base.appendingPathComponent("api/" + path)
     var req = URLRequest(url: query.isEmpty ? endpoint : endpoint.appending(queryItems: query))
     req.httpMethod = method
@@ -203,10 +205,24 @@ func request(_ path: String, query: [URLQueryItem] = [], method: String = "GET",
     }.resume()
 }
 
-private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+final class NoRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)
+    }
+}
+
+struct NoteTarget: Codable, Equatable {
+    let bundleId: String
+    let name: String
+
+    var isValid: Bool {
+        guard bundleId.utf8.count <= 255,
+              bundleId.range(of: #"\A(?:-*[A-Za-z0-9][A-Za-z0-9-]*\.)+-*[A-Za-z0-9][A-Za-z0-9-]*\z"#, options: .regularExpression) != nil,
+              (1...120).contains(name.utf16.count), name == name.trimmingCharacters(in: .whitespacesAndNewlines),
+              name.unicodeScalars.contains(where: { !$0.properties.isWhitespace && $0.properties.generalCategory != .format }) else { return false }
+        return !name.unicodeScalars.contains { $0.properties.isBidiControl || $0.properties.generalCategory == .control ||
+            $0.properties.generalCategory == .lineSeparator || $0.properties.generalCategory == .paragraphSeparator }
     }
 }
 
@@ -214,13 +230,16 @@ final class QuickNotePanel: NSPanel, NSTextViewDelegate {
     let editor = NSTextView()
     let saveButton = NSButton()
     let status = NSTextField(labelWithString: "")
+    let targetPicker = NSPopUpButton(frame: NSRect(x: 13, y: 46, width: 266, height: 26), pullsDown: false)
+    var onSaved: (() -> Void)?
+    private var target: NoteTarget? { targetPicker.selectedItem?.representedObject as? NoteTarget }
     private let notesButton = NSButton()
-    private var pending: (id: String, text: String)?
+    private var pending: (id: String, text: String, target: NoteTarget?)?
     private var failure: String?
     private var text: String { editor.string.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     init() {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 470, height: 190),
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 470, height: 218),
                    styleMask: [.titled, .closable, .nonactivatingPanel], backing: .buffered, defer: false)
         isReleasedWhenClosed = false
         isRestorable = false
@@ -228,7 +247,7 @@ final class QuickNotePanel: NSPanel, NSTextViewDelegate {
         hidesOnDeactivate = false
         collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         animationBehavior = .none
-        let scroll = NSScrollView(frame: NSRect(x: 16, y: 52, width: 438, height: 126))
+        let scroll = NSScrollView(frame: NSRect(x: 16, y: 80, width: 438, height: 126))
         scroll.hasVerticalScroller = true
         scroll.wantsLayer = true
         scroll.layer?.cornerRadius = 8
@@ -244,6 +263,16 @@ final class QuickNotePanel: NSPanel, NSTextViewDelegate {
         editor.textContainer?.widthTracksTextView = true
         editor.delegate = self
         scroll.documentView = editor
+        targetPicker.target = self
+        targetPicker.action = #selector(targetChanged)
+        targetPicker.autoenablesItems = false
+        (targetPicker.cell as? NSPopUpButtonCell)?.usesItemFromMenu = false
+        targetPicker.addItem(withTitle: menuText("No reminder"))
+        let shortcut = NSTextField(labelWithString: "⌘R")
+        shortcut.font = .systemFont(ofSize: 12)
+        shortcut.textColor = .secondaryLabelColor
+        shortcut.sizeToFit()
+        shortcut.setFrameOrigin(NSPoint(x: 284, y: 52))
         notesButton.target = self
         notesButton.action = #selector(openNotes)
         notesButton.isBordered = false
@@ -255,17 +284,59 @@ final class QuickNotePanel: NSPanel, NSTextViewDelegate {
         saveButton.keyEquivalentModifierMask = .command
         saveButton.bezelColor = .controlAccentColor
         status.font = .systemFont(ofSize: 12)
-        for view in [scroll, notesButton, status, saveButton] { contentView?.addSubview(view) }
+        for view in [scroll, targetPicker, shortcut, notesButton, status, saveButton] { contentView?.addSubview(view) }
         updateLanguage()
+    }
+
+    func prepareTargets(current: NSRunningApplication?) {
+        func appTarget(_ app: NSRunningApplication) -> NoteTarget? {
+            guard app.activationPolicy == .regular, !app.isTerminated, app != .current,
+                  let id = app.bundleIdentifier, let name = app.localizedName else { return nil }
+            return NoteTarget(bundleId: id, name: name.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        prepareTargets(current: current.flatMap(appTarget), running: NSWorkspace.shared.runningApplications.compactMap(appTarget))
+    }
+
+    func prepareTargets(current: NoteTarget?, running: [NoteTarget]) {
+        // An explicit choice belongs to the draft, even when that app has since quit.
+        let saved = text.isEmpty ? nil : target
+        let apps = running.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        var seen = Set<String>()
+        targetPicker.removeAllItems()
+        targetPicker.addItem(withTitle: menuText("No reminder"))
+        for app in [current].compactMap({ $0 }) + apps + [saved].compactMap({ $0 }) {
+            guard app.isValid, seen.insert(app.bundleId.lowercased()).inserted else { continue }
+            let choice = saved.flatMap { $0.bundleId.caseInsensitiveCompare(app.bundleId) == .orderedSame ? $0 : nil } ?? app
+            let item = NSMenuItem(title: choice.name, action: nil, keyEquivalent: "")
+            item.representedObject = choice
+            item.toolTip = choice.bundleId
+            if app == current { item.tag = 1 }
+            targetPicker.menu?.addItem(item)
+            if choice == saved { targetPicker.select(item) }
+        }
+        updateLanguage()
+    }
+
+    @objc private func targetChanged() {
+        failure = nil
+        updateTargetDisplay()
+        updateStatus()
+        makeFirstResponder(editor)
     }
 
     func updateLanguage() {
         title = menuText("Quick Note")
         editor.setAccessibilityLabel(title)
+        targetPicker.setAccessibilityLabel(menuText("Remind me in…"))
+        targetPicker.item(at: 0)?.title = menuText("No reminder")
+        if let item = targetPicker.itemArray.first(where: { $0.tag == 1 }), let app = item.representedObject as? NoteTarget {
+            item.title = menuText("%@ (current app)", app.name)
+        }
+        updateTargetDisplay()
         notesButton.title = menuText("Notes on this Mac")
         saveButton.title = menuText("Save  ⌘↩")
         notesButton.sizeToFit()
-        notesButton.setFrameOrigin(NSPoint(x: 16, y: 13))
+        notesButton.setFrameOrigin(NSPoint(x: 454 - notesButton.frame.width, y: 50))
         saveButton.sizeToFit()
         saveButton.setFrameOrigin(NSPoint(x: 460 - saveButton.frame.width, y: 9))
         updateStatus()
@@ -280,10 +351,19 @@ final class QuickNotePanel: NSPanel, NSTextViewDelegate {
         let length = text.utf16.count
         saveButton.isEnabled = editor.isEditable && (1...4000).contains(length)
         let error = length > 4000 ? "Limit of 4,000 characters" : failure
-        status.stringValue = menuText(editor.isEditable ? (error ?? "No model call") : "Saving…")
+        status.stringValue = menuText(editor.isEditable ? (error ?? "Only on this Mac") : "Saving…")
         status.textColor = error == nil ? .secondaryLabelColor : .systemRed
         status.sizeToFit()
-        status.setFrameOrigin(NSPoint(x: notesButton.frame.maxX + 14, y: round(saveButton.frame.midY - status.frame.height / 2)))
+        status.setFrameOrigin(NSPoint(x: 16, y: round(saveButton.frame.midY - status.frame.height / 2)))
+        targetPicker.isEnabled = editor.isEditable && targetPicker.numberOfItems > 1
+    }
+
+    private func updateTargetDisplay() {
+        let label = target.map { menuText("Remind me in %@", $0.name) } ?? menuText("Remind me in…")
+        let display = NSMenuItem(title: label, action: nil, keyEquivalent: "")
+        display.image = NSImage(systemSymbolName: target == nil ? "bell" : "bell.fill", accessibilityDescription: nil)
+        (targetPicker.cell as? NSPopUpButtonCell)?.menuItem = display
+        targetPicker.toolTip = label
     }
 
     override func cancelOperation(_ sender: Any?) { orderOut(nil) }
@@ -297,6 +377,7 @@ final class QuickNotePanel: NSPanel, NSTextViewDelegate {
             case "x": editor.cut(nil)
             case "v": editor.paste(nil)
             case "z": editor.undoManager?.undo()
+            case "r" where targetPicker.isEnabled: targetPicker.performClick(nil)
             default: return super.performKeyEquivalent(with: event)
             }
             return true
@@ -312,12 +393,16 @@ final class QuickNotePanel: NSPanel, NSTextViewDelegate {
     @objc func saveNote() {
         let value = text
         guard editor.isEditable, !editor.hasMarkedText(), (1...4000).contains(value.utf16.count) else { return }
-        let id = pending.flatMap { $0.text == value ? $0.id : nil } ?? UUID().uuidString.lowercased()
-        pending = (id, value)
+        let choice = target
+        let id = pending.flatMap { $0.text == value && $0.target == choice ? $0.id : nil } ?? UUID().uuidString.lowercased()
+        pending = (id, value, choice)
         failure = nil
         editor.isEditable = false
         updateStatus()
-        let req = localRequest("notes", method: "POST", body: ["id": id, "text": value], timeout: 8)
+        let reminder = choice.map { ["bundleId": $0.bundleId, "name": $0.name] }
+        var body: [String: Any] = ["id": id, "text": value]
+        if let reminder { body["remindIn"] = reminder }
+        let req = localRequest("notes", method: "POST", body: body, timeout: 8)
         Task {
             defer {
                 if pending != nil && failure == nil { failure = "Save unconfirmed. Retry." }
@@ -329,18 +414,23 @@ final class QuickNotePanel: NSPanel, NSTextViewDelegate {
                   let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
             guard (response as? HTTPURLResponse)?.statusCode == 200,
                   let note = result["note"] as? [String: Any], note["id"] as? String == id,
-                  note["text"] as? String == value, note["createdAt"] is String else {
+                  note["text"] as? String == value, note["createdAt"] is String,
+                  reminder == nil ? note["remindIn"] == nil : note["remindIn"] as? [String: String] == reminder else {
                 switch result["error"] as? String {
                 case "notes_full": failure = "Notes full. Delete a note."
                 case "invalid_note": failure = "Check the note and retry."
+                case "invalid_note_reminder": failure = "Choose another app or turn off the reminder."
                 default: break
                 }
                 return
             }
             pending = nil
+            targetPicker.selectItem(at: 0)
+            updateTargetDisplay()
             editor.string = ""
             editor.undoManager?.removeAllActions()
             orderOut(nil)
+            onSaved?()
         }
     }
 }
@@ -406,12 +496,22 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var noteHandler: EventHandlerRef?
     private(set) var notePanel: QuickNotePanel?
     private(set) var captureGeneration = 0
+    lazy var returnNotes = ReturnNotes(canShow: { [weak self] in
+        self?.notePanel?.isVisible != true && !sessionLocked()
+    }, willShow: { [weak self] in self?.captureGeneration &+= 1 })
 
     @objc func quickNote() {
+        returnNotes.dismiss()
         captureGeneration &+= 1
-        if notePanel == nil { notePanel = QuickNotePanel() }
+        if notePanel == nil {
+            notePanel = QuickNotePanel()
+            notePanel?.onSaved = { [weak self] in self?.returnNotes.refresh(force: true) }
+        }
         guard let panel = notePanel else { return }
-        if !panel.isVisible { panel.center() }
+        if !panel.isVisible {
+            if item != nil { panel.prepareTargets(current: NSWorkspace.shared.frontmostApplication) }
+            panel.center()
+        }
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(panel.editor)
     }
@@ -436,12 +536,13 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        returnNotes.stop()
         if let noteHotKey { UnregisterEventHotKey(noteHotKey) }
         if let noteHandler { RemoveEventHandler(noteHandler) }
     }
 
     func canShareCapture(_ generation: Int) -> Bool {
-        generation == captureGeneration && notePanel?.isVisible != true
+        generation == captureGeneration && notePanel?.isVisible != true && !returnNotes.isVisible
     }
 
     func recordCaptureIfDue(companion: Bool, force: Bool, now: Date = Date()) -> Bool {
@@ -523,6 +624,11 @@ final class Controller: NSObject, NSApplicationDelegate {
         RunLoop.current.add(timer!, forMode: .common)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(didWake),
                                                          name: NSWorkspace.didWakeNotification, object: nil)
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification,
+                     NSWorkspace.screensDidSleepNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(returnNotes, selector: #selector(ReturnNotes.suspend),
+                                                             name: name, object: nil)
+        }
     }
 
     @objc func didWake(_ notification: Notification) {
@@ -535,6 +641,7 @@ final class Controller: NSObject, NSApplicationDelegate {
               ["en", "zh-CN"].contains(language), language != menuLanguage else { return }
         menuLanguage = language
         notePanel?.updateLanguage()
+        returnNotes.updateLanguage()
         overlay.updateLanguage()
     }
 
@@ -544,6 +651,8 @@ final class Controller: NSObject, NSApplicationDelegate {
             let prev = self.summary
             self.summary = Summary(json)
             self.applyProfileLanguage(json)
+            if self.summary.ok { self.returnNotes.refresh(force: !prev.ok || prev.reminderRevision != self.summary.reminderRevision) }
+            else { self.returnNotes.stop() }
             self.item.button?.image = glyph(unread: self.summary.unread)
             self.item.button?.toolTip = self.summary.ok
                 ? menuText("Echo is running · %@ unread · %@ check-ins today", self.summary.unread, self.summary.proactiveToday)
@@ -789,6 +898,15 @@ func menuText(_ english: String, _ arguments: CustomStringConvertible...) -> Str
 
 private let menuChinese = [
     "Never": "从未",
+    "A note for %@": "%@ · 随手记",
+    "%@ notes for %@": "%@ 条随手记 · %@",
+    "Show note": "查看",
+    "Next time": "下次提醒",
+    "Skip for now": "先跳过",
+    "Done": "完成",
+    "Stop this reminder and keep the note": "停止提醒，保留随手记",
+    "Couldn’t load this note": "无法读取随手记",
+    "Couldn’t stop this reminder": "无法停止提醒",
     "Just now": "刚刚",
     "%@ min ago": "%@ 分钟前",
     "%@ hr ago": "%@ 小时前",
@@ -802,8 +920,13 @@ private let menuChinese = [
     "Echo · Offline": "Echo · 未运行",
     "Quick Note": "随手记",
     "Notes on this Mac": "本机随手记",
+    "Remind me in…": "切换到应用时提醒…",
+    "Remind me in %@": "切换到 %@ 时提醒",
+    "No reminder": "不提醒",
+    "%@ (current app)": "%@（当前应用）",
+    "Choose another app or turn off the reminder.": "请选择其他应用，或取消提醒。",
     "Save  ⌘↩": "保存  ⌘↩",
-    "No model call": "仅存本机，不调用模型",
+    "Only on this Mac": "仅存本机",
     "Saving…": "正在保存…",
     "Limit of 4,000 characters": "最多 4,000 个字符",
     "Save unconfirmed. Retry.": "无法确认是否保存，请重试。",

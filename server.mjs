@@ -710,6 +710,8 @@ function validNoteReminder(value) {
 
 // A POST body or authentication check can finish after a full reset has already returned.
 let notesGeneration = 0
+// Invalidate the menu bar's app list through its existing summary poll, including after a restart.
+let reminderRevision = bootedAt
 function checkNotesGeneration(started) {
   if (wiping || started !== notesGeneration) throw Object.assign(new Error('privacy_reset_running'), { status: 409 })
 }
@@ -795,6 +797,7 @@ async function api(req, res, url) {
     return send(res, 200, {
       ok: true,
       listener: describeListener(server.address()),
+      ...(req.headers['x-echo-local'] && isLocalToolsRequest(req) ? { reminderRevision } : {}),
       version: VERSION,
       language: cfg.language,
       busy: inflight.size,
@@ -1092,6 +1095,7 @@ async function api(req, res, url) {
         notes.unshift(note)
       })
       checkNotesGeneration(startedGeneration)
+      if (remindIn) reminderRevision++
       return send(res, 200, { note })
     }
     if (method === 'DELETE' && (seg.length === 3 || (seg.length === 4 && seg[3] === 'reminder'))) {
@@ -1104,6 +1108,7 @@ async function api(req, res, url) {
         } else state.notes = (state.notes ?? []).filter((note) => note.id !== id)
       })
       checkNotesGeneration(startedGeneration)
+      reminderRevision++
       return send(res, 200, { ok: true })
     }
     return send(res, 404, { error: 'unknown route' })
@@ -1599,7 +1604,10 @@ async function wipeEverything({ includeConversations = false, local = false } = 
   if (cfg.proactive?.research?.enabled) cfg = await saveConfig({ proactive: { research: { enabledAt: nowIso() } } })
   return counts
   } finally {
-    if (includeConversations && local) notesGeneration++
+    if (includeConversations && local) {
+      notesGeneration++
+      reminderRevision++
+    }
     wiping = false
     backgroundSuspended = false
   }

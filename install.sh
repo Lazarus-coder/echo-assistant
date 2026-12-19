@@ -141,7 +141,7 @@ MENUBAR_BIN=""
 if [ "$WITH_MENUBAR" = "1" ] && [ "${ECHO_SKIP_MENUBAR_BUILD:-0}" = "0" ]; then
   if command -v swiftc >/dev/null 2>&1; then
     info "$(msg build_menu)"
-    if swiftc -O -o "$ROOT/build/EchoBar" "$ROOT/menubar/main.swift" "$ROOT/menubar/EchoBar.swift" "$ROOT/menubar/CompanionOverlay.swift" 2>"$ROOT/data/logs/swiftc.log"; then
+    if swiftc -O -o "$ROOT/build/EchoBar" "$ROOT/menubar/main.swift" "$ROOT/menubar/EchoBar.swift" "$ROOT/menubar/CompanionOverlay.swift" "$ROOT/menubar/ReturnNotes.swift" 2>"$ROOT/data/logs/swiftc.log"; then
       MENUBAR_BIN="$ROOT/build/EchoBar"
       ok "$(msg built_menu)"
     else

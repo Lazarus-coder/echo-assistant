@@ -27,7 +27,11 @@ Press **⌥⌘E** or choose **Quick Note** in the menu bar. If another app owns 
 
 Open **+ → Notes on this Mac** to save, review or delete notes. A profile holds 100 notes of up to 4,000 UTF-16 units each. The notes API and backups containing notes require a local connection on the host Mac. Notes are plain text in the owner-only profile state file. Saving a note makes no model call. Memory and background research do not read this list. **Add to draft** copies the text into the browser’s normal chat draft. Sending or refining that draft shares it with your selected model. Deleting a note leaves independent copies in drafts, chats and backups. A full reset on the host clears notes. A memory-only reset keeps them.
 
-EchoBar skips screen and companion captures while the native Quick Note window is visible and discards overlapping captures. The browser view is an ordinary web page. If screen capture is enabled, pause it before viewing sensitive notes.
+**Remind me in…** (⌘R) lets you pick a running Mac app before saving. Regular notes have no reminder. With EchoBar and the local service running, switch to the chosen app and stay for about a second and a half. If you are already there, leave and return. Echo shows a small banner without taking keyboard focus. The note stays hidden until you choose **Show note**. Switching apps or waiting two minutes hides the text.
+
+Choose **Next time** to leave the reminder for another visit. If several notes are waiting, **Skip for now** moves past the open note and keeps its reminder. **Done** or **Stop reminder** in **Notes on this Mac** ends the reminder and keeps the note. Reminders survive a restart. Quiet hours, paused suggestions, an active reply, and recent meeting or deep-focus signals from enabled screen awareness defer the banner until another visit.
+
+Only the chosen app’s name and bundle ID are saved with the note. EchoBar matches macOS app switches locally without keeping a history or reading window titles. These reminders work with proactive messages and Screen Recording off. EchoBar skips screen and companion captures while the native note editor or reminder is visible and discards overlapping captures. The browser view is an ordinary web page. If screen capture is enabled, pause it before viewing sensitive notes.
 
 ## 2. Screen Recording — only if you enable screen awareness
 
@@ -92,7 +96,7 @@ Echo is designed to stay running. `./install.sh` registers two launchd agents:
 | Label | What | Notes |
 |---|---|---|
 | `com.echo.chat` | the Node service (`server.mjs`) | starts at login, restarted on crash, logs to `data/logs/echo.out.log` |
-| `com.echo.menubar` | the menu-bar icon (`build/EchoBar`) | `Aqua` session only; builds from `menubar/EchoBar.swift` if `swiftc` is available |
+| `com.echo.menubar` | the menu-bar icon (`build/EchoBar`) | Runs in an `Aqua` session and builds from the Swift sources in `menubar/` when `swiftc` is available |
 
 Useful commands:
 

@@ -944,7 +944,16 @@ try {
     return response.json()
   }
   const remindIn = { bundleId: 'com.example.Writer-2', name: '笔记 Writer 🌱' }
+  async function menuRevision() {
+    const token = (await fs.readFile(path.join(dataDir, 'local.token'), 'utf8')).trim()
+    const summary = await fetch(base + '/api/summary', { headers: { 'x-echo-local': token } }).then(r => r.json())
+    assert.ok(Number.isSafeInteger(summary.reminderRevision))
+    assert.ok(!JSON.stringify(summary).includes(remindIn.bundleId))
+    return summary.reminderRevision
+  }
   await test('app reminders validate the exact target, replay safely and disarm without deleting the note', async () => {
+    const before = await menuRevision()
+    assert.equal((await (await fetch(base + '/api/summary')).json()).reminderRevision, undefined)
     const input = { id: randomUUID(), text: 'PRIVATE_NOTE_' + randomUUID(), remindIn }
     const url = base + '/api/notes/' + input.id
     const remove = (suffix) => fetch(url + suffix, { method: 'DELETE', headers: noteHeaders })
@@ -956,12 +965,15 @@ try {
     assert.deepEqual(await listNotes(), [])
     const [saved, replay] = await Promise.all([input, { ...input, text: '  ' + input.text }].map(async (body) => (await post('notes', body)).json()))
     assert.deepEqual(saved, replay)
+    const armed = await menuRevision()
+    assert.ok(armed > before)
     assert.deepEqual(saved.note, { ...input, createdAt: new Date(saved.note.createdAt).toISOString() })
     for (const target of [undefined, { ...remindIn, bundleId: 'com.example.Different' }, { ...remindIn, name: 'Different' }]) {
       assert.equal((await post('notes', { ...input, remindIn: target })).status, 409)
     }
     const plain = { id: randomUUID(), text: 'Ordinary note' }
     assert.equal((await post('notes', plain)).status, 200)
+    assert.equal(await menuRevision(), armed)
     assert.equal((await post('notes', { ...plain, remindIn })).status, 409)
     const index = await reminders()
     assert.deepEqual(index, { reminders: [{ id: input.id, remindIn }], canPrompt: Boolean(index.canPrompt) })
@@ -970,6 +982,7 @@ try {
     assert.equal((await fetch(url + '/reminder')).status, 404)
     assert.deepEqual(await reminders(), index)
     for (let i = 0; i < 2; i++) assert.deepEqual(await (await remove('/reminder')).json(), { ok: true })
+    assert.ok(await menuRevision() > armed)
     assert.equal((await post('notes', input)).status, 409, 'a retry cannot rearm a stopped reminder')
     assert.deepEqual((await reminders()).reminders, [])
     const { remindIn: stopped, ...kept } = saved.note
@@ -1080,10 +1093,12 @@ try {
     assert.equal((await fs.stat(stateFile)).mode & 0o777, 0o600, 'other state writes keep the file private')
 
     // Wait for the server to receive the headers, then hold the body until the reset has completed.
+    const beforeReset = await menuRevision()
     const delayed = http.request(base + '/api/notes', { method: 'POST', headers: { ...noteHeaders, expect: '100-continue' } })
     delayed.flushHeaders()
     await once(delayed, 'continue')
     assert.equal((await post('memory/wipe', wipeAll)).status, 200)
+    assert.ok(await menuRevision() > beforeReset)
     delayed.end(JSON.stringify(input))
     const [response] = await once(delayed, 'response')
     response.resume()

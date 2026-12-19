@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 import JavaScriptCore
 
-// swiftc menubar/EchoBar.swift menubar/CompanionOverlay.swift tests/companion-ui.swift -o /tmp/echo-companion-ui-test
+// swiftc menubar/EchoBar.swift menubar/CompanionOverlay.swift menubar/ReturnNotes.swift tests/companion-ui.swift -o /tmp/echo-companion-ui-test
 private final class BubblePollFixture: URLProtocol {
     static let received = DispatchSemaphore(value: 0)
     static var expectedSince = ""
@@ -22,7 +22,9 @@ private final class BubblePollFixture: URLProtocol {
 }
 
 private final class NoteFixture: URLProtocol {
-    static var attempts = [[String: String]]()
+    enum Reply { case full, invalidReminder, wrongApp, confirmed }
+    static var reply = Reply.full
+    static var attempts = [NSDictionary]()
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
@@ -32,13 +34,14 @@ private final class NoteFixture: URLProtocol {
         let stream = request.httpBodyStream ?? InputStream(data: request.httpBody ?? Data())
         stream.open()
         defer { stream.close() }
-        var note = try! JSONSerialization.jsonObject(with: stream) as! [String: String]
-        precondition(note.count == 2 && UUID(uuidString: note["id"]!) != nil)
-        Self.attempts.append(note)
+        var note = try! JSONSerialization.jsonObject(with: stream) as! [String: Any]
+        precondition(note.count == (note["remindIn"] == nil ? 2 : 3) && UUID(uuidString: note["id"] as! String) != nil)
+        Self.attempts.append(note as NSDictionary)
         note["createdAt"] = Date().ISO8601Format()
-        let success = Self.attempts.count == 2
-        let result: [String: Any] = success ? ["note": note] : ["error": "notes_full"]
-        let response = HTTPURLResponse(url: request.url!, statusCode: success ? 200 : 409, httpVersion: nil, headerFields: nil)!
+        if Self.reply == .wrongApp { note["remindIn"] = ["bundleId": "test.wrong", "name": "Wrong app"] }
+        let status = Self.reply == .full ? 409 : Self.reply == .invalidReminder ? 400 : 200
+        let result: [String: Any] = status == 200 ? ["note": note] : ["error": status == 409 ? "notes_full" : "invalid_note_reminder"]
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: result))
         client?.urlProtocolDidFinishLoading(self)
@@ -93,6 +96,8 @@ struct CompanionUITest {
         let generation = controller.captureGeneration
         controller.quickNote()
         let panel = controller.notePanel!
+        var saved = 0
+        panel.onSaved = { saved += 1 }
         precondition(panel.isVisible && panel.firstResponder === panel.editor && panel.title == "Quick Note")
         precondition(!controller.canShareCapture(controller.captureGeneration))
         func key(_ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
@@ -122,11 +127,13 @@ struct CompanionUITest {
         panel.saveNote()
         waitForSave()
         precondition(panel.isVisible && panel.editor.string.hasPrefix("  A private") && panel.status.stringValue.contains("已满"))
-        precondition(NoteFixture.attempts.count == 1 && NoteFixture.attempts[0]["text"] == "A private note\n第二行🌱")
+        precondition(NoteFixture.attempts.count == 1 && NoteFixture.attempts[0]["text"] as? String == "A private note\n第二行🌱")
+        precondition(NoteFixture.attempts[0]["remindIn"] == nil && saved == 0)
+        NoteFixture.reply = .confirmed
         panel.saveNote()
         waitForSave()
         precondition(NoteFixture.attempts.count == 2 && NoteFixture.attempts[0] == NoteFixture.attempts[1])
-        precondition(!panel.isVisible && panel.editor.string.isEmpty && !panel.saveButton.isEnabled)
+        precondition(!panel.isVisible && panel.editor.string.isEmpty && !panel.saveButton.isEnabled && saved == 1)
         panel.editor.string = String(repeating: "🌱", count: 2000)
         panel.editor.didChangeText()
         precondition(panel.saveButton.isEnabled)
@@ -136,6 +143,55 @@ struct CompanionUITest {
         panel.saveNote()
         precondition(panel.editor.isEditable && NoteFixture.attempts.count == 2)
         controller.applyProfileLanguage(["ok": true, "language": "en"])
+        let mail = NoteTarget(bundleId: "test.Mail", name: "Mail")
+        let editor = NoteTarget(bundleId: "test.Editor", name: "Editor")
+        controller.quickNote()
+        panel.prepareTargets(current: mail, running: [editor, mail, NoteTarget(bundleId: "test.--", name: "Invalid"),
+                                                     NoteTarget(bundleId: "test.bad", name: "Unsafe\u{202E}"),
+                                                     NoteTarget(bundleId: "test.invisible", name: "\u{200D}")])
+        let picker = panel.targetPicker
+        precondition(picker.isEnabled && picker.numberOfItems == 3 && picker.indexOfSelectedItem == 0)
+        precondition(picker.title == "Remind me in…" && picker.item(at: 1)?.title == "Mail (current app)")
+        func selectApp(_ index: Int) {
+            picker.menu?.performActionForItem(at: index)
+            precondition(picker.indexOfSelectedItem == index && panel.firstResponder === panel.editor)
+        }
+        panel.editor.string = "  Review my draft  "
+        panel.editor.didChangeText()
+        selectApp(1)
+        selectApp(0)
+        precondition(picker.title == "Remind me in…")
+        selectApp(1)
+        panel.cancelOperation(nil)
+        controller.quickNote()
+        panel.prepareTargets(current: editor, running: [editor])
+        precondition(picker.selectedItem?.representedObject as? NoteTarget == mail && picker.title == "Remind me in Mail")
+        controller.applyProfileLanguage(["ok": true, "language": "zh-CN"])
+        precondition(picker.title == "切换到 Mail 时提醒" && picker.item(at: 1)?.title == "Editor（当前应用）")
+        NoteFixture.reply = .wrongApp
+        panel.saveNote()
+        precondition(!picker.isEnabled)
+        waitForSave()
+        precondition(panel.isVisible && panel.editor.string == "  Review my draft  " && saved == 1 && picker.isEnabled)
+        precondition(NoteFixture.attempts[2]["remindIn"] as? [String: String] == ["bundleId": mail.bundleId, "name": mail.name])
+        selectApp(1)
+        panel.saveNote()
+        waitForSave()
+        precondition(NoteFixture.attempts[2]["id"] as? String != NoteFixture.attempts[3]["id"] as? String)
+        precondition(NoteFixture.attempts[3]["remindIn"] as? [String: String] == ["bundleId": editor.bundleId, "name": editor.name])
+        precondition(picker.selectedItem?.representedObject as? NoteTarget == editor && saved == 1)
+        NoteFixture.reply = .invalidReminder
+        panel.saveNote()
+        waitForSave()
+        precondition(panel.status.stringValue.contains("取消提醒") && panel.editor.string == "  Review my draft  ")
+        precondition(NoteFixture.attempts[3] == NoteFixture.attempts[4] && saved == 1)
+        NoteFixture.reply = .confirmed
+        panel.saveNote()
+        waitForSave()
+        precondition(NoteFixture.attempts[4] == NoteFixture.attempts[5] && saved == 2)
+        precondition(!panel.isVisible && panel.editor.string.isEmpty && picker.indexOfSelectedItem == 0)
+        controller.applyProfileLanguage(["ok": true, "language": "en"])
+        precondition(picker.title == "Remind me in…")
         URLProtocol.unregisterClass(NoteFixture.self)
         let token = "test-'\"\\\n</script>😀"
         let authScript = OverlayController.miniAuthScript(origin: "http://127.0.0.1:8787", token: token)!
