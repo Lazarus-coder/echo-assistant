@@ -81,6 +81,17 @@ try {
   const mixed = policyFor({ ...objections, ...welcome })
   assert.equal(mixed.timingAdjustment, 0)
   assert.deepEqual(mixed.effective, mixed.base)
+  const evening = { votes: {
+    first: { signal: 'good_time', trigger: 'suggestion', band: '2026-11-03T21' },
+    second: { signal: 'good_time', trigger: 'suggestion', band: '2026-11-04T21' },
+  } }
+  const eveningNow = at('2026-11-05T21:15:00')
+  assert.deepEqual(policyFor(evening).effective, policyFor({}).effective, 'an evening preference never lowers the threshold at noon')
+  assert.ok(policyFor(evening, { now: eveningNow }).effective.minScore < 0.62)
+  const oneDay = { votes: { first: evening.votes.first, second: evening.votes.first } }
+  assert.deepEqual(policyFor(oneDay, { now: eveningNow }).effective, policyFor({}).effective)
+  const oneNoon = { votes: { ...evening.votes, third: welcome.votes['message:main:second'] } }
+  assert.deepEqual(policyFor(oneNoon).effective, policyFor({}).effective, 'one noon vote cannot borrow two evenings of support')
   const style = (style) => saveConfig({ attention: { style } })
   const timing = async (local, trigger = 'suggestion') => {
     const now = at(local)
@@ -91,6 +102,40 @@ try {
     proactive: { enabled: true, notify: false, quietHours: { start: '00:00', end: '00:00' } },
     companion: { enabled: true, minTextChars: 10, scenarios: ['work'] },
   })
+  const seedTiming = (samples) => writeState({ attention: { timingSamples: { zone: 'America/New_York', ...samples } } })
+  await seedTiming(oneDay)
+  assert.equal((await timing('2026-11-05T19:00:00')).allow, true, 'two ratings on one date do not establish a preferred window')
+  await seedTiming(evening)
+  const preferred = await timing('2026-11-05T19:00:00')
+  assert.equal(preferred.reason, 'learned_timing_gap')
+  assert.equal(preferred.timing.nextEligibleAt, '2026-11-06T02:00:00.000Z')
+  assert.deepEqual(preferred.timing.usualStartHours, [], 'an explicit preference is not an inferred chat habit')
+  assert.equal((await timing('2026-11-05T19:00:00', 'companion')).allow, true)
+  assert.equal((await timing('2026-11-05T19:00:00', 'requested_goal')).allow, true)
+  assert.equal((await timing('2026-11-05T21:15:00')).allow, true)
+  assert.equal((await checkAttention({ now: eveningNow, busyConversations: new Set(['main']) })).reason, 'user_active')
+  await style('engaged')
+  assert.equal((await timing('2026-11-05T19:00:00')).allow, true, 'a preference cannot extend the chosen wait horizon')
+  await style('quiet')
+  await seedTiming({ ...evening, chat: routine.chat.map((sample) => sample.replace('T21', 'T18')) })
+  assert.equal((await timing('2026-11-05T16:00:00')).timing.nextEligibleAt, '2026-11-06T02:00:00.000Z', 'two explicit days take priority over an earlier inferred habit')
+  await saveConfig({ proactive: { quietHours: { start: '20:00', end: '22:00' } } })
+  assert.equal((await timing('2026-11-05T16:00:00')).timing.nextEligibleAt, '2026-11-05T23:00:00.000Z', 'quiet hours exclude an otherwise preferred destination')
+  assert.equal((await timing('2026-11-05T21:15:00')).reason, 'quiet_hours')
+  await saveConfig({ proactive: { quietHours: { start: '00:00', end: '00:00' } } })
+  await seedTiming({ votes: {
+    first: { signal: 'good_time', trigger: 'suggestion', band: '2026-10-30T03' },
+    second: { signal: 'good_time', trigger: 'suggestion', band: '2026-10-31T03' },
+  } })
+  assert.equal((await timing('2026-11-01T00:30:00')).timing.nextEligibleAt, '2026-11-01T08:00:00.000Z', 'a preferred local hour survives the DST fallback')
+  await style('balanced')
+  await seedTiming({ ...routine, ...evening, suggestion: ['2026-11-02T21', '2026-11-03T21'] })
+  assert.equal((await timing('2026-11-05T19:00:00')).timing.nextEligibleAt, null, 'never defer to a band already vetoed on two dates')
+  assert.equal((await timing('2026-11-05T21:15:00')).reason, 'repeated_wrong_time')
+  await seedTiming({ suggestion: ['2026-11-02T12', '2026-11-03T12', '2026-11-02T15', '2026-11-03T15'] })
+  assert.equal((await timing('2026-11-05T13:00:00')).timing.nextEligibleAt, '2026-11-05T23:00:00.000Z', 'a repeated objection cannot end in another vetoed band')
+  assert.equal(calls, 0, 'learning and checking timing remains entirely local')
+  await writeState({})
   await createConversation({ isMain: true })
   const chat = async (args) => { for await (const _ of runTurn({ conversationId: 'main', searchMode: 'off', ...args })) {} }
   await chat({ userText: '   ' })

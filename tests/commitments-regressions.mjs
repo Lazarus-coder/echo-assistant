@@ -37,7 +37,7 @@ await fs.writeFile(process.env.ECHO_CONFIG, JSON.stringify({
   memory: { enabled: false }, search: { enabled: false }, screen: { enabled: false },
 }))
 
-const { loadConfig } = await import('../lib/config.mjs')
+const { loadConfig, P } = await import('../lib/config.mjs')
 const store = await import('../lib/store.mjs')
 const engine = await import('../lib/commitments.mjs')
 const { appendObservation } = await import('../lib/memory.mjs')
@@ -61,6 +61,15 @@ async function reset() {
 async function dueWatch(id) {
   await store.mutateState((state) => {
     state.commitments.find((g) => g.id === id).watch.nextCheckAt = '2000-01-01T00:00:00Z'
+  })
+}
+
+function trackStateIO(t) {
+  const reads = t.mock.method(fs, 'readFile').mock
+  const replacements = t.mock.method(fs, 'rename').mock
+  return () => ({
+    reads: reads.calls.filter((call) => call.arguments[0] === P.state).length,
+    writes: replacements.calls.filter((call) => call.arguments[1] === P.state).length,
   })
 }
 
@@ -133,6 +142,16 @@ try {
     assert.equal(requests.length, 1)
     assert.deepEqual(results[0], results[1])
     await engine.prepareDueCommitments()
+    assert.equal(requests.length, 1)
+  })
+
+  await test('an idle preparation pass checks future watches in one read without replacing state', async (t) => {
+    await reset()
+    await engine.createCommitment(input({ deadline: '2099-01-01', watch: { type: 'deadline' } }))
+    await engine.prepareDueCommitments()
+    const io = trackStateIO(t)
+    assert.deepEqual(await engine.prepareDueCommitments(), { prepared: [], failed: [], discarded: 0, budgetDeferred: 0 })
+    assert.deepEqual(io(), { reads: 1, writes: 0 })
     assert.equal(requests.length, 1)
   })
 
@@ -217,6 +236,44 @@ try {
     assert.equal(limited.prepared.length, 5)
     assert.equal(limited.budgetDeferred, 1)
     assert.equal(requests.length, 5)
+  })
+
+  await test('a full preparation budget records all deferrals once and leaves subsequent passes read-only', async (t) => {
+    await reset()
+    for (let i = 0; i < 20; i++) await engine.createCommitment(input({ title: `Goal ${i}` }))
+    const runs = Array.from({ length: 5 }, (_, i) => ({ id: `run_${i}`, commitmentId: `other_${i}`, at: new Date().toISOString() }))
+    await store.mutateState((state) => { state.commitmentWork.runs = runs })
+    const io = trackStateIO(t)
+    const held = { prepared: [], failed: [], discarded: 0, budgetDeferred: 20 }
+    assert.deepEqual(await engine.prepareDueCommitments(), held)
+    assert.equal(io().writes, 1)
+    assert.ok(io().reads <= 2)
+    assert.deepEqual(await engine.prepareDueCommitments(), held)
+    assert.equal(io().writes, 1, 'repeated deferrals do not rewrite unchanged errors')
+    assert.ok(io().reads <= 4, 'state reads do not scale with the number of blocked jobs')
+    assert.equal(requests.length, 0)
+    const state = await store.readState()
+    assert.deepEqual(state.commitmentWork.runs, runs)
+    assert.ok(state.commitments.every((goal) => goal.preparation.state === 'queued' && goal.preparation.error))
+  })
+
+  await test('a per-goal limit lets later work run and each claim respects changes during the previous job', async () => {
+    await reset()
+    const blocked = await engine.createCommitment(input())
+    const ready = await engine.createCommitment(input())
+    const paused = await engine.createCommitment(input())
+    await store.mutateState((state) => {
+      state.commitmentWork.runs = [1, 2].map((i) => ({ id: `run_${i}`, commitmentId: blocked.id, at: new Date().toISOString() }))
+    })
+    modelReply = async () => {
+      await engine.updateCommitment(paused.id, { status: 'paused' })
+      return validOutput()
+    }
+    const result = await engine.prepareDueCommitments()
+    assert.equal(result.budgetDeferred, 1)
+    assert.equal(requests.length, 1)
+    assert.deepEqual((await engine.pendingPreparations()).map((item) => item.commitmentId), [ready.id])
+    assert.equal((await store.readState()).commitmentWork.runs.length, 3)
   })
 
   await test('delivery only consumes current unexpired artifacts and is idempotent', async () => {

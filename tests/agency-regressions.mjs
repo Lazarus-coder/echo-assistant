@@ -121,6 +121,19 @@ try {
   const queued = await proactiveTick()
   assert.equal(queued.skipped, 'focus_meeting')
   assert.equal((await readJSON(P.state)).proactive.queue[0].preparationId, preparation.id)
+  const parked = (await readJSON(P.state)).proactive.queue[0]
+  const originalRename = fs.rename
+  let stateWrites = 0
+  try {
+    fs.rename = async (from, to) => {
+      if (to === P.state) stateWrites++
+      return originalRename(from, to)
+    }
+    assert.equal((await settlePending()).settled, 0)
+    assert.equal((await proactiveTick()).skipped, 'focus_meeting')
+    assert.equal(stateWrites, 0, 'rechecking the same deferred reminder must not rewrite the profile')
+    assert.deepEqual((await readJSON(P.state)).proactive.queue[0], parked)
+  } finally { fs.rename = originalRename }
   assert.equal(calls, 0, 'verified preparations are delivered without asking another model')
   await screen('normal')
   const delivered = await proactiveTick()

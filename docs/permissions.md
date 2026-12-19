@@ -73,6 +73,8 @@ Proactive messages announce themselves through `osascript`. If a banner is missi
 
 ### How timing is personalized
 
+For optional reminders, rating the same three-hour window as good on two different days makes it a preferred time for that kind of reminder. Echo can wait for it within the preset's normal wait. The scheduler skips windows you rated poorly on two different days and keeps quiet hours in force. A welcome evening reminder doesn't lower the threshold at an unrated hour.
+
 The timing policy belongs to the Mac's Echo data profile. Anyone chatting through a shared installation contributes to that same profile. While proactive messages or companion bubbles are enabled, Echo records which three-hour local time bands contained a user chat, at most once per band and date. The timing sample contains no chat text. The policy considers the last 14 local dates in the current time zone. **Forget everything** clears the learned timing history.
 
 The presets are starting parameters. Quiet starts with a 120-minute interval for optional suggestions, a six-hour wait for an established chat window, and a 0.70 content threshold. Balanced starts at 0 minutes, three hours and 0.62. Engaged starts at 0 minutes, 0 hours and 0.52. A zero here leaves the configured minimum gaps in force. The local policy adjusts these values using recent timing votes and regularity across distinct chat dates. Open **Proactive assistance → Interruption timing and feedback** to compare the preset with today's effective values. User-requested drafts take priority. Quiet hours, active chats, fresh meeting or deep-focus signals, pauses and delivery limits still apply.

@@ -54,7 +54,7 @@ import {
 import { runDream, dreamStatus, dreamRunning, updateLoop } from './lib/dream.mjs'
 import { returnBrief } from './lib/brief.mjs'
 import { proactiveTick, proactiveStatus, proactivePreview } from './lib/proactive.mjs'
-import { applyFeedback, agencyStats, messageWithFeedback, optionalReminderTopic, setTopicMute, settlePending } from './lib/agency.mjs'
+import { applyFeedback, agencyStats, messageWithFeedback, optionalReminderTopic, setTopicMute } from './lib/agency.mjs'
 import { listCommitments, createCommitment, updateCommitment, requestPreparation, answerPreparation, prepareDueCommitments, cancelCommitmentWork } from './lib/commitments.mjs'
 import { discoverNeeds, cancelDiscovery, researchStatus, validateResearchSettings } from './lib/discovery.mjs'
 import { cancelAndDrainResearch } from './lib/research.mjs'
@@ -1926,13 +1926,12 @@ function kickPreparation() {
 }
 const preparationTimer = setInterval(kickPreparation, 60000)
 const proactiveTimer = setInterval(async () => {
+  if (!cfg.proactive.enabled || proactiveBusy) return
+  const tickMs = Math.max(1, cfg.proactive.tickMinutes ?? 5) * 60000
+  if (Date.now() - lastProactiveAttempt < tickMs) return
+  lastProactiveAttempt = Date.now()
+  proactiveBusy = true
   try {
-    if (!cfg.proactive.enabled || proactiveBusy) return
-    await settlePending().catch(() => {})
-    const tickMs = Math.max(1, cfg.proactive.tickMinutes ?? 5) * 60000
-    if (Date.now() - lastProactiveAttempt < tickMs) return
-    lastProactiveAttempt = Date.now()
-    proactiveBusy = true
     const result = await proactiveTick({ busyConversations })
     if (!result.acted && result.skipped !== 'quiet_hours' && result.skipped !== 'disabled') log.debug(runtimeText('server.proactiveSkipped'), result.skipped)
   } catch (err) {

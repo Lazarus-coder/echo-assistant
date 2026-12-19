@@ -74,6 +74,18 @@ try {
     assert.deepEqual(input.context, [], 'pre-activation messages must not leak through contextual retrieval')
     assert.equal((await researchStatus()).stats.discovered, 1)
   })
+  await test('an exhausted scan skips all transcript reads until a conversation changes', async (t) => {
+    assert.equal((await discoverNeeds()).skipped, 'no_new_messages')
+    const reads = t.mock.method(fs, 'readdir')
+    const writes = t.mock.method(fs, 'rename')
+    assert.equal((await discoverNeeds()).skipped, 'no_new_messages')
+    assert.equal(reads.mock.callCount(), 0)
+    assert.equal(writes.mock.callCount(), 0)
+    const item = await say('A message after the completed scan.')
+    response = empty()
+    assert.equal((await discoverNeeds()).scanned, 1)
+    assert.equal(JSON.parse(requests.at(-1).messages[1].content).current[0].id, item.id)
+  })
   await test('a scan is idempotent and unseen model-invented evidence cannot create another case', async () => {
     const count = requests.length
     assert.equal((await discoverNeeds()).skipped, 'no_new_messages')
