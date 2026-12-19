@@ -2,95 +2,79 @@
 
 # Echo
 
-### Keep the thread. Move things forward.
+**A personal agent that runs on your Mac.**
 
-A personal agent that runs on your Mac.<br />
-Give Echo a goal and it can prepare a draft, follow up on changes, or help you edit a project.
-
-**macOS · Bring your own model · Alpha**
-
-[Download alpha.10 for macOS](https://github.com/Lazarus-coder/echo-assistant/releases/download/v0.1.0-alpha.10/Echo-0.1.0-alpha.10-macos.dmg) · [Explore Echo](site/en.html) · [中文](README.zh-CN.md)
+[Run from source](#run-from-source) · [Download alpha.10](https://github.com/Lazarus-coder/echo-assistant/releases/tag/v0.1.0-alpha.10) · [Permissions](docs/permissions.md) · [简体中文](README.zh-CN.md)
 
 </div>
 
-![Echo product page with an illustrative goal research workflow](site/assets/preview-en.png)
+Echo remembers what you're working on, watches for changes you care about, and can prepare a draft or checklist before you ask. You choose the model, what Echo can read, and when it can interrupt.
 
----
+Suppose Echo remembers you need to check Friday's lunch options. As you return to the workshop plans, Echo can draft the question for the organizers. A small dot appears in the Mac menu bar. Choose **Prepared for you** or open **Catch up** to review, copy, or dismiss it. Nothing is sent.
 
-Echo runs on your Mac and keeps your conversations, personal context and ongoing goals there. Choose a compatible provider or use the source build with a downloaded [Ollama model](docs/getting-started.md#using-the-source-build) without an API key.
+<p align="center">
+  <img src="docs/assets/catch-up.png" width="480" alt="Catch up showing a draft asking the workshop team about vegetarian lunches, with Copy and Dismiss controls" />
+  <br />
+  <sub>Current source build · Fictional project · Draft generated on a Mac</sub>
+</p>
 
-**Choose your language.** In alpha.10, choose English or Simplified Chinese during sign-in or setup, or change it later under **Settings → Language**. Echo uses that language for the interface, system instructions and new reminders. Your original chat history stays readable as written. [Alpha.10 notes](docs/release-notes-0.1.0-alpha.10.md)
+## Choose a version
 
-The alpha.10 installer supports creating goals in chat, previewing reminders, planning in a workspace and reviewing commands. [Run from source](docs/development.md#requirements-and-source-setup)
-
-## Made for work that continues
-
-| When you want to… | Echo helps you… |
+| Version | What you get |
 |---|---|
-| **Have a draft waiting without leaving a note** | In a source build, enable [**Prepare ahead**](docs/permissions.md#prepare-ahead). If Echo remembers you need to confirm workshop catering and sees you working on it again, a message can be waiting in **Catch up**. Review, copy or dismiss it. |
-| **Hear when something changes** | In a source build, open **Goals → Watch a topic**. Search for “Design Week workshop registration” and add “Only flag weekend spots under $40. Tell me how to book.” Echo checks public sources while your Mac is awake and prepares a [sourced update](docs/permissions.md#8-background-research) when it finds a match. |
-| **Save a thought in any app** | In a source build, press **⌥⌘E** with Echo’s menu bar app running. Type a note and press **⌘Return**. Open **+ → Notes on this Mac** to add one to a chat draft. Saving works without a model. |
-| **Have a draft waiting in Mail** | Write “Ask Maya if Friday’s review can move to Monday morning.” In Quick Note choose **Mail** and turn on **Prepare for me**. Echo uses [one model request](docs/permissions.md#prepare-for-me) to prepare a draft. Review and copy it when you return. Nothing is sent to Maya. |
-| **Remember at the right moment** | In Quick Note, write “Check the renewal price before paying.” Choose **Remind me in… → Safari** and save. Next time you switch to Safari and stay there, Echo offers to [show the note](docs/permissions.md#quick-note-in-source-builds). **Done** ends the reminder and keeps the note. |
-| **Work through a question** | Discuss ideas, refine a prompt, search for sources, and revisit a conversation. Image input and generation are available when supported by your selected models. |
-| **Prepare for a goal** | Ask Echo to track a goal with a due date. It prepares a draft in the background. Ask “show me the draft” to read the current result and its sources in chat, even with proactive messages off. Or define it in **Proactive assistance** and choose each goal's sources. With research enabled, it uses public sources, attached documents, and selected folders, and follows relevant dates or source changes. |
-| **Work on a project** | Connect a local workspace to read files and, with the relevant permissions enabled, edit them or run commands. Follow the current step and outcome, then return to saved steps and outputs. |
+| **[Current source](#run-from-source)** | Prepare ahead, Catch up, app-specific reminders, topic watches, and local Ollama setup. The features below describe this version. |
+| **[macOS installer · alpha.10](https://github.com/Lazarus-coder/echo-assistant/releases/download/v0.1.0-alpha.10/Echo-0.1.0-alpha.10-macos.dmg)** | An earlier prerelease with chat, memory, goals, and workspace tools. Look for **Proactive assistance** instead of **Goals**. Prepare ahead requires the source build. Open the DMG and run **Install Echo.command**. [Installation guide](docs/getting-started.md) · [Release notes](docs/release-notes-0.1.0-alpha.10.md) |
 
-### Work on a repository
+Both versions support macOS 13 or newer on Apple silicon and Intel. Install **Node.js 22.13 or newer** first. Echo is in alpha. Back up your profile before upgrading.
 
-On your Mac, open **Workspace**, choose the project folder and enable workspace access. In the chat composer choose **Read-only plan** and ask “Find where the CSV is exported and show me what needs to change to add a date column.” Echo can search source text and read the matching lines. For an implementation, switch the same conversation to **Work**, enable editing and Shell as needed, and ask it to make the change and run the relevant tests. Review each proposed command. Under the reply, **View steps and results** shows changed files, snapshots and command exit codes in execution order. [Workspace permissions](docs/permissions.md#7-workspace-tools-and-mcp)
+## Run from source
 
-## Context that stays useful
+```bash
+git clone https://github.com/Lazarus-coder/echo-assistant.git
+cd echo-assistant
+npm ci --omit=dev --ignore-scripts
+ECHO_BIND=local npm start
+```
 
-**In the source build.** Start with a message or choose an editable suggestion. The **+** beside the message opens image and writing tools. The sliders in the top right open **Chat options** for model, search and thinking. Expand **Reply details** for tool history and usage. The **Goals** tab contains the follow-ups and reminders called **Proactive assistance** in alpha.10.
+Open [Echo on this Mac](http://127.0.0.1:8787). For chat, enter a compatible provider's endpoint, API key, and model, or start Ollama with a downloaded model and choose **Ollama (local) → Check connection**. You can switch between English and Simplified Chinese in **Settings → Language**.
 
-**Catch up from any chat (source build).** Open **Catch up** in the chat header to see approaching and overdue dates, drafts, unanswered questions and failed preparations. Select an item to open the goal or answer its question. Recent messages from Echo and newly saved facts cover the last 24 hours. This view works with reminders off. Opening it reads local records without calling a model or changing delivery status.
+For the **Mac menu bar**, install Xcode Command Line Tools and run the following in a second terminal from the same checkout. Leave the server running.
 
-**Memory you can manage.** On a reply that recalled personal facts, open its memory details to see which facts Echo retrieved for that turn. You can inspect, protect, revive, or remove facts in the memory panel.
+```bash
+npm run menubar:build
+./build/EchoBar
+```
 
-**When a draft needs your input.** Open the draft in **Proactive assistance**, answer its question, and submit. Echo saves your answer with the question and queues another draft for the same goal. You can come back later with proactive messages off.
+For startup at login, see [source installation](docs/development.md#requirements-and-source-setup). The source installer shares service names with the packaged app and can replace an existing installation.
 
-**Follow-up on your terms.** Background research starts off. Turn it on in **Proactive assistance**, then choose each goal's sources. Research and notifications have separate controls, with quiet hours and delivery limits. A message Echo sends on its own can carry a **Start follow-up** button, so a lead it noticed becomes a goal with one click — nothing is created until you click. Return to chat after six hours away to see a brief of recorded activity and open any current draft directly. You can review a result, correct it, pause a goal, or mark it complete.
+## Let Echo prepare for you
 
-**Teach Echo what to bring up, and when.** Quiet, Balanced and Engaged set starting values for spacing, waiting for a usual chat window, and the minimum content score. Each personal profile adapts from actual chats and explicit feedback. **Useful / Not useful** rates the content. **Good timing / Bad timing** rates its timing. Before any wording request, a local engine picks one eligible topic and its evidence. You can inspect the reasons on the message and the starting and effective parameters in **Proactive assistance → Interruption timing and feedback**.
+On the host Mac, open **Settings → Reminders** and turn on [**Prepare ahead**](docs/permissions.md#prepare-ahead). Keep proactive reminders, long-term memory, and **Include memory in model prompts** enabled.
 
-**Preview what Echo would send.** Open **Proactive assistance → Preview candidates** to see up to three candidates, their ranking, and anything delaying them. Mute a topic there or on a delivered suggestion. Other topics can still surface, and a draft you explicitly requested retains its priority. Companion mini-chat offers the same control for a particular kind of screen cue. Previewing uses no model calls.
+- **No note required.** Echo looks for an unfinished project in memory, then checks for supporting activity. Mentioning the project on two different days can be enough. If you enable screen awareness, two distinct recent activity summaries can also qualify without a chat.
+- **One result at a time.** Echo checks quiet hours, focus, and recent activity. It can skip uncertain tasks. It makes at most three preparation attempts in 24 hours and keeps a result for up to a day.
+- **You review the result.** The model gets one project memory and available style preferences. Matching happens locally. This request excludes the supporting chats and screen history. With no provider configured, preparation can use Apple Intelligence on a supported Apple silicon Mac running macOS 26 or newer with the helper built above.
 
-**Optional screen context.** Screen awareness and companion mode start off. If you enable them and grant macOS Screen Recording permission, Echo can use recent screen context and offer brief suggestions. Selecting the deep memory profile also enables screen awareness. Capture can be paused from the menu bar.
+## Other ways to use Echo
 
-## Know what you are sharing
-
-| Control | What it means |
+| What you need | Where to start |
 |---|---|
-| **Your model connection** | Conversations and any memory, document extracts, images, or tool results used for a response are sent to the endpoint you configure. Model capabilities, data handling, and charges depend on that provider. |
-| **Your records** | Conversations, memory, goals, and execution records are stored on your Mac. Export and deletion controls are available. Local storage does not make model requests offline or retract data already sent to a provider. |
-| **Your research scope** | Background research uses read-only tools and the sources you allow. Search queries go to the configured search provider. It cannot run Shell commands, call MCP tools, edit files, or contact other people. |
-| **Your workspace permissions** | Workspace tools start off; reading, editing, and Shell have separate controls. Shell and MCP calls require approval. Shell runs with your account's privileges; it is not an operating-system sandbox. |
+| Follow through on a deadline | In **Goals**, add a goal, choose a due date, and specify what to prepare. Review the draft and answer any open questions there. |
+| Watch for a change | In **Goals → Watch a topic**, try “Design Week registration” with “Only tell me about weekend spots under $40.” With web search and [background research](docs/permissions.md#8-background-research) enabled, Echo checks public sources and can bring back a finding with links. |
+| Remember something when you return to an app | Press **⌥⌘E** for [Quick Note](docs/permissions.md#quick-note-in-source-builds), choose **Remind me in…**, and pick a running app. Optionally select **Prepare for me** for a one-time draft or checklist. Echo shows it when you return. It never writes into the other app. |
+| Pick up where you left off | Open **Catch up** for approaching deadlines, drafts, and questions. Use **Goals → Reminder preview** to see what might surface next or mute a topic. Rate usefulness and timing separately. |
+| Work on local files | Choose a folder in **Workspace**. Start with **Read-only plan** to inspect code. Switch to **Work** and grant editing or Shell access as needed. Review proposed commands before they run. |
 
-Screen capture uses on-device OCR by default; extracted text can be sent to your model. Image mode can send screenshots. Local workspace execution and approvals are available only on the host Mac.
+## What stays on your Mac
 
-New alpha.10 profiles listen on this Mac by default. Upgrades retain your configured network settings. If you installed alpha.6, check your listener and password settings, since that release enabled LAN access by default. [Network controls](docs/permissions.md#5-network-exposure)
+Your conversations, memory, notes, and goals are stored locally. Review or remove remembered facts in **Memory**. Background checks run while Echo is running and your Mac is awake.
 
-## Start with Echo
+New profiles accept connections only from this Mac. Upgrades keep your existing network settings. If you used alpha.6, check your [network and password settings](docs/permissions.md#5-network-exposure).
 
-1. **Download for macOS.** The installer works on Apple Silicon and Intel Macs running macOS 13 or newer. Install Node.js 22.13 or newer first. The release page includes the DMG, ZIP and SHA-256 checksums. [Get v0.1.0-alpha.10](https://github.com/Lazarus-coder/echo-assistant/releases/tag/v0.1.0-alpha.10)
-2. **Connect your model.** Run **Install Echo.command**, then use the setup wizard to enter a compatible endpoint, API key, and model. The installer adds a menu-bar app and a service that starts at login.
-3. **Choose what to enable.** Start a conversation, select a memory level, and enable background research, screen context, or workspace access when useful.
+A remote model provider receives the context used for each request and may charge for it. Search terms go to your search provider. Screen awareness starts off, and choosing the Deep memory profile enables it. Screen analysis can send extracted text or screenshots to your model. Echo has no automatic inbox, calendar, or browser-history import.
 
-Model and search usage may incur charges from your chosen providers. Read the [getting-started guide](docs/getting-started.md) for installation, access controls, and removal; see the [developer guide](docs/development.md) for source setup.
+Workspace access and background research are separate permissions. Research can read approved sources but cannot edit files or run commands. Shell and MCP calls require approval. Shell commands run with your account's privileges. [Review permissions](docs/permissions.md)
 
-## An early product, with clear limits
+[Setup and removal](docs/getting-started.md) · [Development and tests](docs/development.md) · [Design research](docs/landscape.md) · [Product site](site/) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/Lazarus-coder/echo-assistant/issues)
 
-Echo is in **alpha**. Interfaces and data formats may change; back up your data before upgrading. Research results need your review, and checks run only while your Mac is awake and Echo is running. There is no automatic browser, email, or calendar ingestion. Scanned PDFs without extractable text are reported as unreadable.
-
-This repository describes the current source. Published packages may lag behind it; check the notes for the version you download.
-
-## Learn more
-
-- [Product site files](site/) · [English page](site/en.html) · [Preview locally](docs/development.md#preview-the-product-site)
-- [Getting started](docs/getting-started.md) · [Permissions and data](docs/permissions.md)
-- [Development, tests, and source installation](docs/development.md)
-- [Open-source personal agents, interruption timing and what Echo adopted](docs/landscape.md)
-- [Current release notes](docs/release-notes-0.1.0-alpha.10.md) · [Report an issue](https://github.com/Lazarus-coder/echo-assistant/issues)
-
-No license file is currently included in this repository. Contact the maintainers about reuse.
+There is currently no license file in this repository. Contact the maintainers about reuse.
