@@ -24,6 +24,9 @@ let streamTools = false
 let requests = 0
 let pageReads = 0
 let pageText = quote
+const searchEndpoint = 'https://search.invalid/daily'
+let searches = [], results = [], researchInput, onSearch
+let unavailable
 const mock = http.createServer(async (req, res) => {
   let raw = ''
   for await (const chunk of req) raw += chunk
@@ -57,10 +60,18 @@ const config = await import('../lib/config.mjs')
 const deadlines = await import('../lib/deadlines.mjs')
 const originalFetch = globalThis.fetch
 globalThis.fetch = async (url, options) => {
+  if (String(url) === searchEndpoint) {
+    searches.push(JSON.parse(options.body))
+    if (onSearch) await onSearch(options.signal)
+    if (!results) return new Response('Unavailable', { status: 503 })
+    return Response.json({ results: results.map(url => ({ url, title: 'Unverified lead', snippet: 'NEVER_CITE_SEARCH_SNIPPETS' })) })
+  }
   if (String(url).startsWith('https://8.8.8.8/')) {
     pageReads++
+    if (String(url) === unavailable) return new Response('Not found', { status: 404 })
     return new Response(`<h1>Example University</h1><p>${pageText}</p>`, { headers: { 'content-type': 'text/html' } })
   }
+  assert.ok(String(url).startsWith(process.env.ECHO_RESEARCH_ENGINE_URL), 'Unexpected network request')
   return originalFetch(url, options)
 }
 const goalInput = (extra = {}) => ({ title: 'Complete registration', successCriteria: 'Registration is completed and confirmation received', ...extra })
@@ -73,6 +84,30 @@ async function reset() {
   requests = 0
   pageReads = 0
   pageText = quote
+  searches = []
+  results = []
+  onSearch = researchInput = undefined
+  unavailable = 'https://8.8.8.8/missing'
+}
+const query = 'Example University 2027 registration'
+const queryScope = { research: true, searchQuery: query }
+async function watchFixture() {
+  await reset()
+  await config.saveConfig({ search: { order: ['custom'], providers: { custom: { endpoint: searchEndpoint } } } })
+  results = [pageUrl]
+  output = (body) => {
+    researchInput = body
+    return { ...modelOutput(), content: 'Check the published requirements. [web1]', evidenceIds: ['web1'] }
+  }
+  return engine.createCommitment(scoped({ scope: { ...queryScope, searchQuery: ' ' + query + ' ' } }))
+}
+async function due({ daily = false } = {}) {
+  await store.mutateState((state) => {
+    const watch = state.commitments[0].watch
+    watch.nextCheckAt = '2000-01-01T00:00:00Z'
+    if (daily) watch.search.at = watch.nextCheckAt
+  })
+  return engine.prepareDueCommitments()
 }
 async function sourceMessage(content, role = 'user') {
   const conv = await store.createConversation()
@@ -150,11 +185,253 @@ try {
     ]) await assert.rejects(engine.createCommitment(goalInput({ scope })))
   })
 
+  await test('a recurring query needs explicit research and a source watch and cannot be inferred from chat', async () => {
+    await reset()
+    for (const searchQuery of [null, 42, '', '  ', 'a\nb', 'x'.repeat(301)]) {
+      await assert.rejects(engine.createCommitment(scoped({ scope: { research: true, searchQuery } })), { status: 400 })
+    }
+    for (const type of ['manual', 'deadline']) {
+      await assert.rejects(engine.createCommitment(scoped({ deadline: '2027-08-20', scope: queryScope, watch: { type } })), { status: 400 })
+    }
+    await assert.rejects(engine.createCommitment(scoped({ scope: { searchQuery: query } })), { status: 400 })
+    const goal = await engine.createCommitment(scoped({ scope: { research: true, searchQuery: ' ' + 'x'.repeat(300) }, watch: { type: 'source_change' } }))
+    assert.equal(goal.scope.searchQuery.length, 300)
+    await assert.rejects(engine.updateCommitment(goal.id, { watch: { type: 'manual' } }), { status: 400 })
+    assert.equal(searches.length, 0)
+  })
+
+  await test('a daily search supplies read pages only and ignores rank, tracking changes and disappearing results', async () => {
+    const goal = await watchFixture()
+    const b = 'https://8.8.8.8/catalog?a=1&b=2'
+    const c = 'https://8.8.8.8/new-admissions'
+    results = [pageUrl + '?utm_source=mail#top', b, 'http://127.0.0.1/private', 'https://8.8.8.8/missing']
+    assert.equal(goal.scope.searchQuery, query)
+    assert.equal((await engine.prepareDueCommitments()).prepared.length, 1)
+    assert.deepEqual(searches, [{ query, count: 5 }])
+    assert.equal(pageReads, 3)
+    assert.ok(!JSON.stringify(researchInput).includes('NEVER_CITE_SEARCH_SNIPPETS'))
+    assert.ok(!researchInput.tools.some(t => t.function.name === 'web_search'))
+    const [first] = await engine.pendingPreparations()
+    assert.equal(first.evidence[0].source, pageUrl)
+    assert.ok(first.evidence[0].excerpt.includes(quote))
+    assert.deepEqual((await due()).prepared, [])
+    assert.equal(searches.length, 1)
+    assert.equal(pageReads, 5, 'hourly checks revisit only readable pages')
+    results = ['https://8.8.8.8/catalog?b=2&fbclid=abc&a=1', pageUrl + '?utm_medium=web']
+    assert.deepEqual((await due({ daily: true })).prepared, [])
+    results = [pageUrl]
+    assert.deepEqual((await due({ daily: true })).prepared, [])
+    results = [pageUrl, c]
+    assert.equal((await due({ daily: true })).prepared.length, 1)
+    const [second] = await engine.pendingPreparations()
+    assert.equal(second.trigger, 'source_changed')
+    assert.equal(second.evidence[0].source, c)
+    assert.equal(searches.length, 4)
+    assert.equal(requests, 2)
+    assert.deepEqual((await due({ daily: true })).prepared, [])
+    assert.equal(searches.length, 4, 'no additional provider call when the preparation budget is spent')
+  })
+
+  await test('results beyond the first three read slots stay eligible for a future search', async () => {
+    await watchFixture()
+    results = ['a', 'b', 'c', 'd', 'e'].map(path => 'https://8.8.8.8/' + path)
+    await engine.prepareDueCommitments()
+    assert.equal(pageReads, 3)
+    await due({ daily: true })
+    assert.equal(pageReads, 8)
+    assert.deepEqual(new Set((await engine.listCommitments()).commitments[0].watch.sources), new Set(results))
+  })
+
+  await test('a quiet topic check compares the last cited finding, advances the baseline and preserves its pending draft', async () => {
+    const goal = await watchFixture()
+    await engine.prepareDueCommitments()
+    const [prior] = await engine.pendingPreparations()
+    const repeated = 'https://8.8.8.8/syndicated'
+    results = [repeated]
+    output = (body) => {
+      researchInput = body
+      return { meaningfulChange: false, content: 'Do not publish this', title: 'Not a finding', deadlineClaims: [claim] }
+    }
+    const check = await due({ daily: true })
+    assert.deepEqual(check, { prepared: [], failed: [], discarded: 0, budgetDeferred: 0 })
+    const prompt = JSON.parse(researchInput.messages.find((m) => m.role === 'user').content)
+    assert.equal(prompt.watch.query, query)
+    assert.equal(prompt.goal.successCriteria, goal.successCriteria)
+    assert.equal(prompt.watch.previousFinding.content, prior.content)
+    assert.equal(prompt.watch.automatic, true)
+    assert.match(researchInput.messages[0].content, /meaningfulChange/)
+    const { commitments: [current], preparations } = await engine.listCommitments()
+    assert.equal(current.preparation.artifactId, prior.id)
+    assert.ok(current.watch.fingerprints[repeated])
+    assert.equal(current.deadline, null)
+    assert.deepEqual(preparations, [prior])
+    assert.deepEqual(await engine.pendingPreparations(), [prior])
+    await due()
+    assert.equal(requests, 2)
+    assert.equal((await engine.listCommitments()).commitments[0].preparation.state, 'ready')
+  })
+
+  await test('a topic without a readable page remains quiet until a later daily check succeeds', async () => {
+    await watchFixture()
+    results = [unavailable]
+    const check = await engine.prepareDueCommitments()
+    assert.deepEqual(check, { prepared: [], failed: [], discarded: 0, budgetDeferred: 0 })
+    await due()
+    assert.equal(requests, 0)
+    assert.equal(searches.length, 1)
+    assert.equal((await engine.listCommitments()).commitments[0].preparation.state, 'idle')
+    assert.deepEqual(await engine.pendingPreparations(), [])
+    results = [pageUrl]
+    assert.equal((await due({ daily: true })).prepared.length, 1)
+  })
+
+  await test('quiet checks keep a question answerable and retire a draft whose cited page has changed', async () => {
+    const goal = await watchFixture()
+    output = () => ({ ...modelOutput(), question: 'Which term?' })
+    await engine.prepareDueCommitments()
+    const [question] = await engine.pendingPreparations()
+    results = ['https://8.8.8.8/another']
+    output = () => ({ meaningfulChange: false })
+    await due({ daily: true })
+    assert.equal((await engine.pendingPreparations())[0].id, question.id)
+    await engine.answerPreparation(goal.id, { expectedRevision: goal.revision, preparationId: question.id, answer: 'Autumn' })
+
+    await watchFixture()
+    await engine.prepareDueCommitments()
+    pageText = quote.replace('2027-01-20', '2027-01-21')
+    output = () => ({ meaningfulChange: false })
+    await due()
+    assert.deepEqual(await engine.pendingPreparations(), [])
+    assert.equal((await engine.listCommitments()).preparations[0].delivery.status, 'superseded')
+  })
+
+  await test('reviewed questions remain answerable after a quiet check without a new reminder', async () => {
+    const goal = await watchFixture()
+    output = () => ({ ...modelOutput(), question: 'Which term?' })
+    await engine.prepareDueCommitments()
+    const [draft] = await engine.pendingPreparations()
+    const { applyFeedback } = await import('../lib/agency.mjs')
+    await applyFeedback({ signal: 'reviewed', commitmentId: goal.id, preparationId: draft.id })
+    results = ['https://8.8.8.8/reprint']
+    output = () => ({ meaningfulChange: false })
+    await due({ daily: true })
+    assert.deepEqual(await engine.pendingPreparations(), [])
+    await engine.answerPreparation(goal.id, { expectedRevision: goal.revision, preparationId: draft.id, answer: 'Autumn' })
+  })
+
+  await test('manual requests and actual deadlines require actionable, cited results even when the model reports no news', async () => {
+    for (const trigger of ['requested', 'deadline_approaching']) {
+      const goal = await watchFixture()
+      await engine.prepareDueCommitments()
+      if (trigger === 'requested') await engine.requestPreparation(goal.id)
+      else await store.mutateState((state) => { state.commitments[0].deadline = '2000-01-01' })
+      output = (body) => {
+        researchInput = body
+        return { ...modelOutput(), meaningfulChange: false, content: 'Check requirements and submit the form. [web1]', evidenceIds: ['web1'] }
+      }
+      assert.equal((await due()).prepared.length, 1)
+      const prompt = JSON.parse(researchInput.messages.find((m) => m.role === 'user').content)
+      assert.equal(prompt.watch.automatic, false)
+      assert.equal((await engine.pendingPreparations())[0].trigger, trigger)
+    }
+  })
+
+  await test('a provider outage and unreadable new leads do not block hourly source changes', async () => {
+    await watchFixture()
+    assert.equal((await engine.prepareDueCommitments()).prepared.length, 1)
+    results = ['https://8.8.8.8/missing']
+    assert.deepEqual((await due({ daily: true })).prepared, [])
+    assert.equal((await engine.listCommitments()).commitments[0].watch.lastError, null)
+    results = null
+    assert.deepEqual((await due({ daily: true })).prepared, [])
+    pageText = quote.replace('2027-01-20', '2027-01-21')
+    assert.equal((await due()).prepared.length, 1)
+    assert.equal(searches.length, 3)
+    assert.equal((await engine.pendingPreparations())[0].trigger, 'source_changed')
+  })
+
+  await test('a temporarily unavailable lead can replace a vanished search page on a later daily check', async () => {
+    await watchFixture()
+    const replacement = unavailable
+    results = [pageUrl, replacement]
+    assert.equal((await engine.prepareDueCommitments()).prepared.length, 1)
+    unavailable = pageUrl
+    assert.equal((await due({ daily: true })).prepared.length, 1)
+    const [draft] = await engine.pendingPreparations()
+    assert.equal(draft.evidence[0].source, replacement)
+    assert.deepEqual((await engine.listCommitments()).commitments[0].watch.sources, [replacement])
+  })
+
+  await test('same-query edits reuse read links without repeating the search, and clearing the query drops its checkpoint', async () => {
+    const goal = await watchFixture()
+    assert.equal((await engine.prepareDueCommitments()).prepared.length, 1)
+    await engine.updateCommitment(goal.id, { title: 'Edited locally' })
+    assert.equal((await engine.prepareDueCommitments()).prepared.length, 1)
+    assert.deepEqual(searches, [{ query, count: 5 }])
+    const updated = await engine.updateCommitment(goal.id, { scope: { research: true } })
+    assert.equal(updated.watch.search, undefined)
+  })
+
+  await test('going offline leaves a due topic check ready to resume without recording a failed check', async () => {
+    await watchFixture()
+    await engine.prepareDueCommitments()
+    await config.saveConfig({ search: { enabled: false } })
+    await due({ daily: true })
+    const [goal] = (await engine.listCommitments()).commitments
+    assert.equal(goal.watch.nextCheckAt, '2000-01-01T00:00:00Z')
+    assert.equal(goal.watch.lastError, null)
+    assert.equal(pageReads, 1)
+    await config.saveConfig({ search: { enabled: true } })
+    await engine.prepareDueCommitments()
+    assert.equal(searches.length, 2)
+    assert.equal(pageReads, 2)
+  })
+
+  await test('switching to offline mode during search prevents reading the returned links or invoking the model', async () => {
+    await watchFixture()
+    onSearch = () => config.saveConfig({ search: { order: ['none'] } })
+    await engine.prepareDueCommitments()
+    assert.equal(searches.length, 1)
+    assert.equal(pageReads, 0)
+    assert.equal(requests, 0)
+    assert.deepEqual(await engine.pendingPreparations(), [])
+  })
+
+  await test('going offline during a failed search stops provider fallback before the query leaves again', async () => {
+    await watchFixture()
+    await config.saveConfig({ search: { order: ['custom', 'gateway'] } })
+    results = null
+    onSearch = () => config.saveConfig({ search: { order: ['none'] } })
+    await engine.prepareDueCommitments()
+    assert.equal(searches.length, 1)
+    assert.equal(requests, 0, 'the model gateway must not receive the query')
+    assert.equal(pageReads, 0)
+    assert.deepEqual(await engine.pendingPreparations(), [])
+  })
+
+  await test('research and web search permissions, pause and in-flight revocation gate every daily search', async () => {
+    const goal = await watchFixture()
+    await config.saveConfig({ proactive: { research: { enabled: false } } })
+    await engine.prepareDueCommitments()
+    await config.saveConfig({ proactive: { research: { enabled: true } }, search: { enabled: false } })
+    await engine.prepareDueCommitments()
+    assert.equal(searches.length, 0)
+    assert.equal(requests, 0)
+    await config.saveConfig({ search: { enabled: true } })
+    onSearch = async () => { await engine.updateCommitment(goal.id, { status: 'paused' }) }
+    await engine.prepareDueCommitments()
+    assert.equal(searches.length, 1)
+    assert.equal(pageReads, 0)
+    assert.equal(requests, 0)
+    assert.deepEqual(await engine.pendingPreparations(), [])
+    assert.equal((await engine.listCommitments()).commitments[0].status, 'paused')
+  })
+
   await test('discovered cases dereference user evidence, retain provenance and dedupe terminal cases', async () => {
     await reset()
     const message = `I cannot finish ${identity.institution} ${identity.program} ${identity.cycle} ${identity.category} ${identity.stage}.`
     const source = await sourceMessage(message)
-    const input = goalInput({ situation: identity, scope: { research: true, officialDomains: ['evil.example'], folders: ['allowed'] } })
+    const input = goalInput({ situation: identity, scope: { research: true, searchQuery: query, officialDomains: ['evil.example'], folders: ['allowed'] } })
     const discovered = await engine.discoverCommitment(input, { source, confidence: 0.9, quote: message })
     assert.equal(discovered.origin, 'discovered')
     assert.equal(discovered.discovery.adopted, false)

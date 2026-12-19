@@ -2612,7 +2612,12 @@ function preparationHtml(preparation, goal) {
   const goalStopped = ['paused', 'done', 'cancelled'].includes(preparation.goalStatus)
   const expired = preparationExpired(preparation)
   const canReview = isCurrentPreparation(goal, preparation) && preparation.delivery?.status === 'pending' && Date.parse(preparation.delivery.expiresAt) > Date.now()
-  const waiting = !goalStopped && !expired && preparation.delivery?.status === 'pending' && preparation.proactiveEnabled !== false
+  const evidence = preparation.evidence ?? []
+  const content = String(preparation.content ?? '').replace(/\[(web\d+)\]/g, (ref, id) => {
+    const index = evidence.findIndex(item => item.id === id && /^https?:\/\//i.test(item.source))
+    return index < 0 ? ref : `[${index + 1}]`
+  })
+  const waiting = !goalStopped && !expired && !preparation.researchStopped && preparation.delivery?.status === 'pending' && preparation.proactiveEnabled !== false
   const deliveryText = preparation.goalStatus === 'done' ? '{{msg:goalCompletedResultsRemainAvailableForReview}}'
     : preparation.goalStatus === 'cancelled' ? '{{msg:goalCanceledExistingResultsAreSaved}}'
     : preparation.goalStatus === 'paused' ? '{{msg:goalPausedResultsRemainAvailable}}'
@@ -2622,22 +2627,25 @@ function preparationHtml(preparation, goal) {
     : preparation.delivery?.status === 'pending' && preparation.proactiveEnabled === false ? '{{msg:proactiveRemindersAreOffYouCanView}}'
     : waiting ? '{{msg:readyForTheNextSuitableTimeTo}}' : '{{msg:yourResultIsAvailableHereWheneverYou}}'
   return `<details class="preparation" data-preparation-id="${esc(preparation.id)}" data-detail-key="${esc(preparation.id)}" ${preparation.latest ? 'open' : ''}>
-    <summary>${esc(preparation.title || '{{msg:preparedWork}}')}<span class="muted small">${esc(agencyTime(preparation.createdAt))}</span></summary>
+    <summary>${esc(preparation.title || '{{msg:preparedWork}}')}<span class="muted small" title="${esc(agencyTime(preparation.createdAt))}">${esc(fmtTime(preparation.createdAt))}</span></summary>
     <div class="preparation-body">
       ${preparation.outdated && !['done', 'cancelled'].includes(preparation.goalStatus) ? '<p class="small needs-check">{{html:theGoalHasChangedSinceThisResult}}</p>' : ''}
-      <div class="content">${md(preparation.content ?? '')}</div>
+      <div class="content">${md(content)}</div>
+      ${sourceHtml(evidence.map((item, index) => ({ url: item.source, title: `[${index + 1}] ${item.label && item.label !== item.source ? item.label : host(item.source)}` })))}
       ${deadlineAssessmentHtml(preparation.deadlineAssessment, preparation.evidence)}
       ${preparation.error ? `<p class="small needs-check">{{html:researchIncomplete}}${esc(preparation.error)}${preparation.failedAt ? ` · ${esc(agencyTime(preparation.failedAt))}` : ''}${preparation.retryAt && !goalStopped && !preparation.researchStopped ? ` {{msg:scheduledRetry}} ${esc(agencyTime(preparation.retryAt))}` : ''}</p>` : ''}
       ${preparation.assumptions?.length ? `<div class="preparation-assumptions"><b>{{html:assumptionsToCheck}}</b><ul>${preparation.assumptions.map((item) => `<li>${esc(item)}</li>`).join('')}</ul></div>` : ''}
       ${preparationQuestionHtml(preparation, goal)}
-      <p class="verification ${verified ? '' : 'needs-check'}">${verified ? '{{msg:referencesWereCheckedWhenThisResultWas}}' : '{{msg:theSourceReferencesNeedVerification}}'}${checkText ? `<br><span class="small">${esc(checkText)}</span>` : ''}</p>
-      <details class="evidence" data-detail-key="evidence-${esc(preparation.id)}"><summary>{{html:viewEvidence}} ${(preparation.evidence ?? []).length} {{html:items}}</summary>
-        <ol>${(preparation.evidence ?? []).map((item) => evidenceHtml({ ...item, discovered: preparation.goalOrigin === 'discovered' })).join('') || '<li>{{html:noSourcesAvailable}}</li>'}</ol>
+      <details class="evidence" data-detail-key="evidence-${esc(preparation.id)}"><summary>{{html:viewEvidence}} ${evidence.length}</summary>
+        <p class="verification ${verified ? '' : 'needs-check'}">${verified ? '{{msg:referencesWereCheckedWhenThisResultWas}}' : '{{msg:theSourceReferencesNeedVerification}}'}${checkText ? `<br><span class="small">${esc(checkText)}</span>` : ''}</p>
+        <ol>${evidence.map((item) => evidenceHtml({ ...item, discovered: preparation.goalOrigin === 'discovered' })).join('') || '<li>{{html:noSourcesAvailable}}</li>'}</ol>
       </details>
       <p class="muted small">${deliveryText}${waiting && preparation.delivery.expiresAt ? ` {{msg:reminderExpires}} ${esc(agencyTime(preparation.delivery.expiresAt))}{{msg:period}}` : ''}</p>
       ${canReview ? `<button type="button" class="btn small" data-action="preparation-feedback" data-signal="reviewed" data-id="${esc(preparation.commitmentId)}" data-preparation-id="${esc(preparation.id)}">{{html:markReviewed}}</button>` : ''}
-      <div class="outcome-actions" role="group" aria-label="{{html:rateThisResultAndItsTiming}}">${signals.map((signal) => `<button class="btn small ${signal === outcome || signal === timing ? 'selected' : 'ghost'}" data-action="preparation-feedback" data-signal="${signal}" data-id="${esc(preparation.commitmentId)}" data-preparation-id="${esc(preparation.id)}" aria-pressed="${signal === outcome || signal === timing}">${OUTCOME_LABEL[signal]}</button>`).join('')}</div>
-      <p class="muted small">${outcome ? `{{msg:yourFeedback}}${esc(OUTCOME_LABEL[outcome])}` : '{{msg:outcomeUnknownSilenceDoesNotCountAs}}'}${timing && OUTCOME_LABEL[timing] ? ` {{msg:timingFeedback}}${esc(OUTCOME_LABEL[timing])}{{msg:period}}` : ''}</p>
+      <details class="evidence" data-detail-key="feedback-${esc(preparation.id)}"><summary>{{html:rateThisResultAndItsTiming}}</summary>
+        <div class="outcome-actions" role="group" aria-label="{{html:rateThisResultAndItsTiming}}">${signals.map((signal) => `<button class="btn small ${signal === outcome || signal === timing ? 'selected' : 'ghost'}" data-action="preparation-feedback" data-signal="${signal}" data-id="${esc(preparation.commitmentId)}" data-preparation-id="${esc(preparation.id)}" aria-pressed="${signal === outcome || signal === timing}">${OUTCOME_LABEL[signal]}</button>`).join('')}</div>
+        <p class="muted small">${outcome ? `{{msg:yourFeedback}}${esc(OUTCOME_LABEL[outcome])}` : '{{msg:outcomeUnknownSilenceDoesNotCountAs}}'}${timing && OUTCOME_LABEL[timing] ? ` {{msg:timingFeedback}}${esc(OUTCOME_LABEL[timing])}{{msg:period}}` : ''}</p>
+      </details>
     </div>
   </details>`
 }
@@ -2645,39 +2653,48 @@ function preparationHtml(preparation, goal) {
 function commitmentHtml(goal, preparations) {
   const finished = goal.status === 'done' || goal.status === 'cancelled'
   const stopped = finished || goal.status === 'paused'
-  const researchStopped = goal.scope?.research && COMMITMENTS.research?.enabled === false
+  const query = goal.scope?.searchQuery
+  const webOff = query && webSearchOff()
+  const researchStopped = goal.scope?.research && (COMMITMENTS.research?.enabled === false || webOff)
   const discovered = goal.origin === 'discovered'
   const discoverySource = goal.discovery?.source ?? goal.source
   const unadopted = discovered && !goal.discovery?.adopted
   const situation = Object.entries({ institution: '{{msg:organization}}', program: '{{msg:project}}', cycle: '{{msg:edition}}', category: '{{msg:category}}', stage: '{{msg:stage}}' }).filter(([key]) => goal.situation?.[key])
   const answered = goal.preparation?.reason === 'answered'
+  const pauseAction = `<button class="btn small ghost" data-action="goal-status" data-status="${goal.status === 'paused' ? 'active' : 'paused'}" data-id="${esc(goal.id)}">${goal.status === 'paused' ? '{{msg:resume}}' : '{{msg:pause}}'}</button>`
   const progress = goal.status === 'done' ? '{{msg:goalCompletePreparationHasEnded}}'
     : goal.status === 'cancelled' ? '{{msg:goalCanceledPreparationHasEnded}}'
     : goal.status === 'paused' ? '{{msg:preparationAndRemindersPaused}}'
+    : query && goal.preparation?.state === 'idle' && !researchStopped ? '{{msg:watchWaiting}}'
     : answered && goal.preparation.state === 'queued' ? researchStopped ? '{{msg:answerSavedEnableBackgroundResearchToContinue}}' : '{{msg:answerSavedTheNextVersionIsQueued}}'
     : answered && goal.preparation.state === 'running' ? '{{msg:preparingAnUpdateWithYourAnswer}}' : PREPARATION_STATUS[goal.preparation?.state] || '{{msg:noPreparationYet}}'
   return `<div class="goal-heading"><h4>${esc(goal.title)}</h4><span class="goal-status">${esc(GOAL_STATUS[goal.status] || goal.status)}</span></div>
     ${discovered ? `<div class="goal-discovery"><p class="small">${unadopted ? '{{msg:discoveredInChatAwaitingVerification}}' : '{{msg:discoveredInChatYouChoseToFollow}}'}${unadopted && goal.discovery?.expiresAt && !stopped ? ` {{msg:followingTemporarilyUntil}} ${esc(agencyTime(goal.discovery.expiresAt))}` : ''}</p>
       ${goal.discovery?.quote ? `<blockquote class="goal-source">${esc(goal.discovery.quote)}</blockquote>` : ''}
       ${discoverySource?.conversationId && discoverySource?.messageId ? `<button class="btn small ghost" data-action="view-source-message" data-conversation-id="${esc(discoverySource.conversationId)}" data-message-id="${esc(discoverySource.messageId)}">{{html:viewOriginalMessage2}}</button>` : ''}</div>` : ''}
+    ${query ? `<div class="row"><span class="muted small">{{html:dailySearch}}${query === goal.title ? '' : ' · ' + esc(query)}${goal.watch?.search?.at ? ' · {{msg:lastChecked}} ' + esc(fmtTime(goal.watch.search.at)) : ''}</span>
+      ${!finished ? `<span class="right">${pauseAction}</span>` : ''}</div>
+      ${!stopped && webOff ? '<p class="small needs-check">{{html:watchWebOff}}</p>' : !stopped && goal.watch?.search?.failed ? '<p class="small needs-check">{{html:watchSearchFailed}}</p>' : ''}
+      <details class="goal-context" data-detail-key="watch-${esc(goal.id)}"><summary>{{html:watchDetails}}</summary>` : ''}
     <dl class="goal-facts"><dt>{{html:completionCriteria}}</dt><dd>${esc(goal.successCriteria || '{{msg:unspecified}}')}</dd><dt>{{html:nextStep}}</dt><dd>${esc(goal.nextAction || '{{msg:unspecified}}')}</dd>${goal.blocker ? `<dt>{{html:blocker}}</dt><dd>${esc(goal.blocker)}</dd>` : ''}${goal.deadline ? `<dt>{{html:goalDeadline}}</dt><dd>${esc(goal.deadline)}${/^\d{4}-\d{2}-\d{2}$/.test(goal.deadline) ? '{{msg:timeUnspecified}}' : ''}</dd>` : ''}</dl>
     ${situation.length ? `<details class="goal-context" data-detail-key="situation-${esc(goal.id)}"><summary>{{html:background2}}${unadopted ? ' {{msg:needsVerification2}}' : ''}</summary><dl class="goal-facts">${situation.map(([key, label]) => `<dt>${label}</dt><dd>${esc(goal.situation[key])}</dd>`).join('')}</dl></details>` : ''}
     ${goal.situation?.questions?.length ? `<p class="preparation-question"><b>{{html:stillToConfirm}}</b>${goal.situation.questions.map(esc).join('{{msg:listClause}}')}</p>` : ''}
     ${!preparations.some((item) => item.deadlineAssessment) ? deadlineAssessmentHtml(goal.deadlineAssessment) : ''}
-    <p class="goal-progress small" role="status">${esc(progress)}${!stopped && goal.preparation?.error ? ` · ${esc(goal.preparation.error)}` : ''}</p>
-    ${goal.watch?.lastError ? `<p class="small needs-check">{{html:sourceCheckFailed}}${esc(goal.watch.lastError)}</p>` : ''}
     <p class="muted small">{{html:sourcesInScope}}${goal.scope?.memory ? '{{msg:localMemory}}' : '{{msg:memoryAccessOff}}'}${goal.scope?.urls?.length ? ` · ${goal.scope.urls.length} {{msg:selectedPages}}` : ' {{msg:noPagesSpecified}}'}${goal.scope?.research ? ' {{msg:webResearch}}' : ''}${goal.scope?.documents?.length ? ` · ${goal.scope.documents.length} {{msg:attachments}}` : ''}${goal.scope?.folders?.length ? ` · ${goal.scope.folders.length} {{msg:workspaceFolders}}` : ''} · ${stopped ? '{{msg:automaticFollowUpOff}}' : goal.watch?.type === 'combined' ? '{{msg:followSourceChangesAndApproachingDeadlines}}' : goal.watch?.type === 'deadline' ? '{{msg:prepareNearDeadline}}' : goal.watch?.type === 'source_change' ? '{{msg:prepareWhenSourcesChange}}' : '{{msg:manualPreparation}}'}</p>
-    ${goal.scope?.research && COMMITMENTS.research?.enabled === false ? '<p class="muted small">{{html:backgroundResearchIsOffForThisGoal}}</p>' : ''}
     ${goal.watch?.lastCheckAt || goal.watch?.nextCheckAt || goal.preparation?.retryAt ? `<p class="muted small">${goal.watch?.lastCheckAt ? `{{msg:lastChecked}} ${esc(agencyTime(goal.watch.lastCheckAt))}` : '{{msg:neverChecked}}'}${!stopped && !researchStopped && goal.watch?.nextCheckAt ? ` {{msg:scheduledFor}} ${esc(agencyTime(goal.watch.nextCheckAt))}` : ''}${!stopped && !researchStopped && goal.preparation?.retryAt ? ` {{msg:retryingAfterFailure}} ${esc(agencyTime(goal.preparation.retryAt))}` : ''}</p>` : ''}
-    ${goal.completionEvidence ? `<p class="small">{{html:completionEvidence}}${esc(typeof goal.completionEvidence === 'string' ? goal.completionEvidence : JSON.stringify(goal.completionEvidence))}</p>` : ''}
     <div class="goal-actions">
       ${unadopted && !finished ? `<button class="btn small primary" data-action="goal-adopt" data-id="${esc(goal.id)}">{{html:keepFollowingUp}}</button>` : ''}
       ${!finished ? `<button class="btn small primary" data-action="goal-prepare" data-id="${esc(goal.id)}" ${goal.status !== 'active' || researchStopped || ['queued', 'running'].includes(goal.preparation?.state) ? 'disabled' : ''}${researchStopped ? ' title="{{html:enableBackgroundResearchAboveFirst}}"' : ''}>{{html:prepareNextStep}}</button>
       <button class="btn small" data-action="goal-edit" data-id="${esc(goal.id)}">{{html:edit}}</button>
-      <button class="btn small ghost" data-action="goal-status" data-status="${goal.status === 'paused' ? 'active' : 'paused'}" data-id="${esc(goal.id)}">${goal.status === 'paused' ? '{{msg:resume}}' : '{{msg:pause}}'}</button>
+      ${query ? '' : pauseAction}
       <button class="btn small ghost" data-action="goal-complete" data-id="${esc(goal.id)}">{{html:completeGoal}}</button>
       <button class="btn small ghost" data-action="goal-status" data-status="cancelled" data-id="${esc(goal.id)}">${discovered ? '{{msg:stopThisResearch}}' : '{{msg:cancelGoal}}'}</button>` : `<button class="btn small ghost" data-action="goal-status" data-status="active" data-id="${esc(goal.id)}">{{html:reopen}}</button>`}
     </div>
+    ${query ? '</details>' : ''}
+    ${!query || goal.preparation?.state !== 'ready' ? `<p class="goal-progress small" role="status">${esc(progress)}${!stopped && goal.preparation?.error ? ` · ${esc(goal.preparation.error)}` : ''}</p>` : ''}
+    ${goal.watch?.lastError ? `<p class="small needs-check">{{html:sourceCheckFailed}}${esc(goal.watch.lastError)}</p>` : ''}
+    ${goal.scope?.research && COMMITMENTS.research?.enabled === false ? '<p class="muted small">{{html:backgroundResearchIsOffForThisGoal}}</p>' : ''}
+    ${goal.completionEvidence ? `<p class="small">{{html:completionEvidence}}${esc(typeof goal.completionEvidence === 'string' ? goal.completionEvidence : JSON.stringify(goal.completionEvidence))}</p>` : ''}
     ${preparations.length ? `<div class="goal-results">${preparations.map((item, index) => preparationHtml({ ...item, latest: index === 0, goalOrigin: goal.origin, goalStatus: goal.status, researchStopped, proactiveEnabled: COMMITMENTS.proactiveEnabled, outdated: item.revision != null && goal.revision != null && item.revision !== goal.revision }, goal)).join('')}</div>` : ''}`
 }
 
@@ -2690,7 +2707,7 @@ function syncCommitmentCards({ force = false } = {}) {
   for (const goal of COMMITMENTS.items) {
     const preparations = COMMITMENTS.preparations.filter((item) => item.commitmentId === goal.id).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
     let card = $$('[data-goal-id]', list).find((node) => node.dataset.goalId === goal.id)
-    const signature = JSON.stringify([goal, preparations, COMMITMENTS.proactiveEnabled, COMMITMENTS.research?.enabled, preparations.map((item) => [preparationExpired(item), canAnswerPreparation(goal, item)])])
+    const signature = JSON.stringify([goal, preparations, COMMITMENTS.proactiveEnabled, COMMITMENTS.research?.enabled, webSearchOff(), preparations.map((item) => [preparationExpired(item), canAnswerPreparation(goal, item)])])
     if (card?.dataset.signature === signature) continue
     const focused = card?.contains(document.activeElement) ? document.activeElement : null
     const summaryKey = focused?.tagName === 'SUMMARY' ? focused.parentElement?.dataset.detailKey : null
@@ -2745,12 +2762,12 @@ function restoreGoalActionFocus(button) {
 async function renderProactivePanel({ poll = false, force = false } = {}) {
   const el = $('#panelProactive')
   if (!$('#commitmentList', el)) {
-    el.innerHTML = `<section class="sect"><div class="row"><h3 class="agency-title">{{html:ongoingGoals}}</h3><button class="btn small primary right" data-action="goal-new">{{html:addGoal}}</button></div>
+    el.innerHTML = `<section class="sect"><div class="row"><h3 class="agency-title">{{html:ongoingGoals}}</h3><button class="btn small right" data-action="watch-topic">{{html:watchTopic}}</button><button class="btn small primary" data-action="goal-new">{{html:addGoal}}</button></div>
       <p class="muted small">{{html:echoPreparesTheNextStepAndRecords}}</p>
       <div id="commitmentEditor"></div><p id="commitmentLoadStatus" class="muted small" role="status"></p>
       <p id="commitmentEmpty" class="muted small">{{html:noConfirmedGoalsYetStartFromOne}}</p>
       <div id="commitmentList" class="list"></div></section>
-      <section class="sect"><h4>{{html:itemsToConfirm}}</h4><p class="muted small">{{html:memoryReviewInferredTheseFromContextConfirm}}</p><div id="commitmentCandidates" class="list"></div></section>
+      <section class="sect" id="commitmentSuggestions" hidden><h4>{{html:itemsToConfirm}}</h4><p class="muted small">{{html:memoryReviewInferredTheseFromContextConfirm}}</p><div id="commitmentCandidates" class="list"></div></section>
       <details class="option-group"><summary id="researchSummary">{{html:letEchoResearchANextStep}}</summary>
         <div id="researchSettings"></div><div id="researchStatus"></div>
         <p class="muted small">{{html:preparationLimitPer24HoursTwicePer}}</p>
@@ -2783,6 +2800,7 @@ async function renderProactivePanel({ poll = false, force = false } = {}) {
     const candidates = $('#commitmentCandidates')
     if (!candidates.contains(document.activeElement)) {
       const loops = COMMITMENTS.loops.filter((loop) => loop.status !== 'done' && !COMMITMENTS.items.some((goal) => goal.candidateLoopId === loop.id))
+      $('#commitmentSuggestions').hidden = !loops.length
       candidates.innerHTML = loops.map((loop) => `<div class="mem-item"><div class="txt"><b>${esc(loop.topic)}</b><p class="muted small">${esc(loop.why ?? '')}${loop.due ? ` {{msg:due2}} ${esc(loop.due)}` : ''}${loop.ageDays != null ? ` · ${esc(String(loop.ageDays))} {{msg:daysAgo3}}` : ''}</p><button class="btn small" data-action="adopt-loop" data-id="${esc(loop.id)}">{{html:startFollowingUp}}</button></div></div>`).join('') || '<p class="muted small">{{html:noItemsToConfirm}}</p>'
     }
     const overview = $('#proactiveOverview')
@@ -2801,6 +2819,11 @@ async function renderProactivePanel({ poll = false, force = false } = {}) {
   }
 }
 
+function webSearchOff() {
+  const search = S.boot?.config?.search
+  return search?.enabled === false || search?.order?.includes('none')
+}
+
 function showCommitmentEditor(goal = {}, { mode = 'edit', source, candidateLoopId, preparationId, quote } = {}) {
   const el = $('#commitmentEditor')
   if ($('#commitmentForm')) {
@@ -2809,7 +2832,20 @@ function showCommitmentEditor(goal = {}, { mode = 'edit', source, candidateLoopI
     return
   }
   COMMITMENTS.editor = { id: goal.id, revision: goal.revision, source: source ?? goal.source, candidateLoopId: candidateLoopId ?? goal.candidateLoopId, preparationId, mode, documents: [...(goal.scope?.documents ?? [])] }
-  if (mode === 'complete') {
+  if (mode === 'watch') {
+    const needsResearch = !COMMITMENTS.research?.enabled
+    const blocked = !chatReady() ? '{{msg:connectAModelInSettingsToRun}}' : webSearchOff() ? '{{msg:watchWebOff}}'
+      : needsResearch && !S.boot?.localTools ? '{{msg:watchHostOnly}}' : ''
+    el.innerHTML = `<form id="commitmentForm" class="commitment-editor">
+      <div class="field"><label for="watchQuery">{{html:watchSearchLabel}}</label>
+        <input id="watchQuery" name="searchQuery" type="text" maxlength="160" required placeholder="{{html:watchQueryExample}}" aria-describedby="watchInfo" />
+        <span id="watchInfo" class="muted small">{{html:watchInfo}}</span></div>
+      <div class="field"><label for="watchFocus">{{html:watchFocus}}</label>
+        <textarea id="watchFocus" name="focus" rows="2" maxlength="1000" placeholder="{{html:watchFocusExample}}"></textarea></div>
+      ${blocked ? `<p class="small needs-check">${blocked}</p>` : needsResearch ? `<label class="goal-checkbox"><input type="checkbox" name="enableResearch" required /> {{html:watchEnableResearch}}</label>` : ''}
+      <div class="row"><button class="btn small primary" type="submit" ${blocked ? 'disabled' : ''}>{{html:startWatching}}</button><button class="btn small" type="button" data-action="goal-editor-cancel">{{html:cancel}}</button></div>
+      <p class="form-status small" role="status"></p></form>`
+  } else if (mode === 'complete') {
     el.innerHTML = `<form id="commitmentForm" class="commitment-editor"><h4>{{html:complete}}${esc(goal.title)}{{msg:quoteEnd}}</h4>
       <div class="field"><label for="goalCompletion">{{html:whatConfirmsThatThisGoalIsComplete}}</label><textarea id="goalCompletion" name="completionEvidence" rows="2" maxlength="2000" required placeholder="{{html:forExampleALinkToTheDelivered}}"></textarea></div>
       <div class="row"><button class="btn small primary" type="submit">{{html:recordCompletion}}</button><button class="btn small" type="button" data-action="goal-editor-cancel">{{html:back2}}</button></div><p class="form-status small" role="status"></p></form>`
@@ -2823,6 +2859,7 @@ function showCommitmentEditor(goal = {}, { mode = 'edit', source, candidateLoopI
       <fieldset class="goal-scope"><legend>{{html:allowedSources}}</legend>
         <label class="goal-checkbox"><input name="memory" type="checkbox" ${goal.scope?.memory ? 'checked' : ''} /> {{html:useRelevantInformationFromLocalMemory}}</label>
         <label class="goal-checkbox"><input name="research" type="checkbox" ${goal.scope?.research ? 'checked' : ''} /> {{html:allowReadOnlyResearchForThisGoal}}</label>
+        ${goal.scope?.searchQuery ? `<div class="field"><label for="goalQuery">{{html:watchSearchLabel}}</label><input type="text" id="goalQuery" name="searchQuery" maxlength="300" required value="${esc(goal.scope.searchQuery)}" /><p class="muted small">{{html:watchEditHint}}</p></div>` : ''}
         <p class="muted small">${COMMITMENTS.research?.enabled ? '{{msg:researchUsesTheReadOnlyAccessGranted}}' : '{{msg:backgroundResearchIsOffYouCanSave}}'}</p>
         <div class="field"><label for="goalUrls">{{html:webPagesUpTo3OnePer}}</label><textarea id="goalUrls" name="urls" rows="3" placeholder="https://…">${esc((goal.scope?.urls ?? []).join('\n'))}</textarea></div>
         <details class="goal-extra-sources"><summary>{{html:attachmentsAndVerifiedOfficialWebsitesOptional}}</summary>
@@ -2841,7 +2878,7 @@ function showCommitmentEditor(goal = {}, { mode = 'edit', source, candidateLoopI
       <div class="field"><label for="goalWatch">{{html:prepareFutureUpdates}}</label><select id="goalWatch" name="watch"><option value="manual" ${!goal.watch?.type || goal.watch.type === 'manual' ? 'selected' : ''}>{{html:whenIClickPrepareNextStep}}</option><option value="combined" ${goal.watch?.type === 'combined' ? 'selected' : ''}>{{html:onSourceChangesOrApproachingDeadlines}}</option><option value="deadline" ${goal.watch?.type === 'deadline' ? 'selected' : ''}>{{html:nearTheDeadline}}</option><option value="source_change" ${goal.watch?.type === 'source_change' ? 'selected' : ''}>{{html:whenASelectedWebPageChanges}}</option></select></div>
       <div class="row"><button class="btn small primary" type="submit">${goal.id ? '{{msg:saveChanges}}' : '{{msg:confirmAndAddGoal}}'}</button><button class="btn small" type="button" data-action="goal-editor-cancel">{{html:cancel}}</button></div><p class="form-status small" role="status"></p></form>`
   }
-  if (mode !== 'complete') renderGoalDocuments()
+  if (mode === 'edit') renderGoalDocuments()
   el.scrollIntoView({ block: 'nearest' })
   $('input, textarea', el)?.focus()
 }
@@ -2901,7 +2938,26 @@ async function saveCommitmentForm(form) {
   form.dataset.saving = 'true'
   controls.forEach((button) => { button.disabled = true })
   try {
-    if (editor.mode === 'complete') {
+    if (editor.mode === 'watch') {
+      const query = String(values.get('searchQuery') ?? '').trim()
+      if (!query || query.length > 160) throw new Error('{{msg:watchSearchLabel}}')
+      if (!chatReady()) throw new Error('{{msg:connectAModelInSettingsToRun}}')
+      if (webSearchOff()) throw new Error('{{msg:watchWebOff}}')
+      const enable = !COMMITMENTS.research?.enabled
+      if (enable && (!S.boot.localTools || values.get('enableResearch') !== 'on')) throw new Error('{{msg:watchHostOnly}}')
+      const focus = String(values.get('focus') ?? '').trim()
+      await api('commitments', { method: 'POST', body: {
+        title: query, successCriteria: focus || '{{msg:watchDefaultFocus}}', nextAction: '{{msg:watchNextStep}}',
+        scope: { memory: false, urls: [], research: true, searchQuery: query }, watch: { type: 'source_change' },
+      } })
+      if (enable) {
+        // Save the watch first so an invalid goal never changes profile permissions.
+        try {
+          await api('settings', { method: 'PATCH', body: { config: { proactive: { research: { enabled: true, discoverChats: false } } } } })
+          COMMITMENTS.researchRevision++
+        } catch { toast('{{msg:watchSavedPaused}}', true) }
+      }
+    } else if (editor.mode === 'complete') {
       const completionEvidence = String(values.get('completionEvidence') ?? '').trim()
       if (!completionEvidence) throw new Error('{{msg:enterCompletionEvidence}}')
       await api(`commitments/${encodeURIComponent(editor.id)}`, { method: 'PATCH', body: { status: 'done', completionEvidence } })
@@ -2930,6 +2986,11 @@ async function saveCommitmentForm(form) {
         if (folders.length > 3 || folders.some((folder) => /^(?:\/|~|[a-z]:)/i.test(folder) || folder.includes('\\') || folder.split('/').includes('..') || folder === '.')) throw new Error('{{msg:listUpToThreeRelativeWorkspaceFolders}}')
         if (officialDomains.length > 5 || officialDomains.some((domain) => !/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(domain))) throw new Error('{{msg:enterUpToFiveFullOfficialDomains}}')
         body.scope = { ...body.scope, research: values.get('research') === 'on', documents: editor.documents ?? [], folders, officialDomains }
+        const query = String(values.get('searchQuery') ?? '').trim()
+        if (values.get('searchQuery') != null) {
+          if (!query || !body.scope.research || !['source_change', 'combined'].includes(watch)) throw new Error('{{msg:watchEditHint}}')
+          body.scope.searchQuery = query
+        }
         body.situation = Object.fromEntries(['institution', 'program', 'cycle', 'category', 'stage'].map((key) => [key, String(values.get(key) ?? '').trim()]))
         body.situation.questions = lines('questions')
         if (body.situation.questions.length > 5 || body.situation.questions.some((question) => question.length > 300)) throw new Error('{{msg:enterUpToFiveQuestions300Characters}}')
@@ -2946,7 +3007,10 @@ async function saveCommitmentForm(form) {
     $('#commitmentEditor').innerHTML = ''
     toast(editor.mode === 'complete' ? '{{msg:completionEvidenceRecorded}}' : '{{msg:goalSaved}}')
     await renderProactivePanel({ force: true })
-    $('[data-action="goal-new"]')?.focus()
+    if (editor.mode === 'watch') setTimeout(() => {
+      if (S.panel === 'proactive' && !$('#drawer').hidden) renderProactivePanel({ poll: true })
+    }, 2000)
+    $(editor.mode === 'watch' ? '[data-action="watch-topic"]' : '[data-action="goal-new"]')?.focus()
   } catch (err) {
     status.textContent = err.message
   } finally {
@@ -3747,6 +3811,7 @@ async function handleAction(e) {
     return
   }
   if (act === 'goal-new') return showCommitmentEditor()
+  if (act === 'watch-topic') return showCommitmentEditor({}, { mode: 'watch' })
   if (act === 'goal-document-remove') {
     if (COMMITMENTS.editor) {
       COMMITMENTS.editor.documents = COMMITMENTS.editor.documents.filter((documentId) => documentId !== id)
@@ -3756,9 +3821,10 @@ async function handleAction(e) {
     return
   }
   if (act === 'goal-editor-cancel') {
+    const watch = COMMITMENTS.editor?.mode === 'watch'
     COMMITMENTS.editor = null
     $('#commitmentEditor').innerHTML = ''
-    $('[data-action="goal-new"]')?.focus()
+    $(watch ? '[data-action="watch-topic"]' : '[data-action="goal-new"]')?.focus()
     return
   }
   if (act === 'adopt-message') {
@@ -3774,6 +3840,7 @@ async function handleAction(e) {
   if (act === 'view-candidates') {
     await openPanel('proactive')
     const list = $('#commitmentCandidates')
+    $('#commitmentSuggestions').hidden = false
     list.tabIndex = -1
     list.focus()
     list.scrollIntoView({ block: 'start' })

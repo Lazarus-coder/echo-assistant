@@ -134,6 +134,10 @@ Configuration, local execution, approvals, and output downloads are restricted t
 
 ## 8. Background research
 
+**Watching a topic in source builds.** In **Goals → Watch a topic**, enter public search terms and optionally explain what would make a change worth reporting. Echo sends the terms to your configured search services, which can include fallback providers. The model receives the terms, your instructions, page excerpts and any previous finding for comparison. Starting research here resumes other research goals and leaves chat discovery off. Starting a watch while research is already on keeps your existing settings.
+
+While Echo is running on an awake Mac, each watch runs at most one search per 24 hours for the current terms. It considers five results, tries up to three new pages and can revisit known pages hourly. A new link alone need not trigger a reminder. The model judges relevance and can make mistakes. Echo limits preparation to two runs per goal and five total per 24 hours. Quiet hours still apply to reminders. **Mark reviewed** clears one pending reminder. **Pause** stops checks for that topic.
+
 Background research starts disabled. Enable it on the host Mac in **Proactive assistance**. The separate “discover from new chats” setting allows bounded analysis of messages written after activation; it does not turn off or on ordinary memory. It may send those messages and the current case to the configured model endpoint, and public search queries to the configured search provider. It creates no mood or relationship profiles.
 
 Each goal has its own research scope: public URLs, up to five explicitly uploaded PDF/text documents, and up to three selected folders relative to the enabled workspace. Folder reads retain workspace path/symlink/private-data protections. Background tools cannot execute Shell, call MCP, edit files, submit forms, or send messages to other people. Uploaded document extraction is local; selected extracts are sent to the model when used. Documents persist in `data/research/documents/`, are included in JSON backups, and are removed by “forget everything.” Research run outputs live in `data/runs/`.

@@ -1557,12 +1557,15 @@ test('goal refresh preserves the editor and focused card, then updates after foc
   card.contains = (node) => node === focused
   list.querySelectorAll = () => [card]
   h.get('#commitmentCandidates').contains = () => false
+  h.get('#researchSettingsForm').contains = () => false
   h.get('#proactiveOverview').contains = () => false
   h.context.goalRefreshApi = async (path) => path === 'commitments'
     ? { commitments: [{ id: 'goal-1', title: 'Draft', status: 'active', preparation: { state: 'ready' } }], preparations: [] }
     : path === 'dream' ? { loops: [] } : {}
   h.run('api = goalRefreshApi; renderProactiveOverview = () => {}')
   await h.run('renderProactivePanel({poll: true})')
+  assert.equal(h.get('#commitmentLoadStatus').textContent, '')
+  assert.equal(h.get('#commitmentSuggestions').hidden, true)
   assert.equal(editor.innerHTML, '<form>Unsaved goal with cursor here</form>')
   assert.equal(card.innerHTML, 'Earlier preparation state', 'Polling must not replace the focused control')
   assert.equal(h.document.activeElement, focused)
@@ -1630,6 +1633,8 @@ test('paused and finished goals do not claim preparation is pending or untouched
 
 test('expired, disabled, and reviewed results never promise a later reminder', () => {
   const h = harness()
+  const offline = h.run('preparationHtml({ id: "prep-1", researchStopped: true, delivery: { status: "pending", expiresAt: "2099-01-01T00:00:00Z" } })')
+  assert.doesNotMatch(offline, /等待合适时机|提醒有效至/)
   for (const [delivery, enabled, expected] of [
     [{ status: 'pending', expiresAt: '2000-01-01T00:00:00Z' }, true, /提醒已过期，不会再推送/],
     [{ status: 'pending', expiresAt: '2099-01-01T00:00:00Z' }, false, /主动提醒已关闭/],

@@ -360,6 +360,13 @@ test('latest sourced result opens by default and discovered evidence is not call
   assert.doesNotMatch(html, /已确认目标/)
 })
 
+test('prepared updates number web citations to match the source list and preserve unknown references', () => {
+  const h = harness()
+  const html = h.run(`commitmentHtml({id:'g',status:'active'},[{id:'p',content:'Seats open [web7] [web9]',evidence:[{id:'web7',source:'https://example.org/book',label:'https://example.org/book'}]}])`)
+  assert.ok(html.includes('Seats open [1] [web9]'))
+  assert.ok(html.includes('>[1] example.org</a>'))
+})
+
 test('editor has accessible scoped controls and escapes supplied situation', () => {
   const h = harness()
   h.run(`showCommitmentEditor({scope:{documents:['d1'],folders:['notes']},situation:{institution:'"><img>',questions:['</textarea><svg>']}})`)
@@ -371,6 +378,69 @@ test('editor has accessible scoped controls and escapes supplied situation', () 
   assert.match(html, /value="combined"/)
   assert.doesNotMatch(html, /<img>|<svg>/)
   assert.match(html, /&lt;\/textarea&gt;&lt;svg&gt;/)
+})
+
+test('topic watches keep personal criteria out of the search and get explicit permission before enabling research', async () => {
+  for (const enabled of [false, true]) {
+    const h = harness()
+    const calls = []
+    h.context.save = async (path, options) => { calls.push([path, options.body]); return {} }
+    h.run(`S.boot = {localTools:true,config:{upstreamConfigured:true,search:{enabled:true}}}
+      COMMITMENTS.research={enabled:${enabled}};api=save;showCommitmentEditor({}, {mode:'watch'})`)
+    const html = h.get('#commitmentEditor').innerHTML
+    assert.equal(html.includes('name="enableResearch" required'), !enabled)
+    assert.doesNotMatch(html, /name="(memory|discoverChats|folders)"/)
+    const { form } = formFixture(h, { searchQuery:'  周末工作坊  ', focus:'仅在我能带孩子参加时告诉我' })
+    if (!enabled) {
+      await h.run('saveCommitmentForm(form)')
+      assert.equal(calls.length, 0)
+      form.values.enableResearch = 'on'
+    }
+    await h.run('saveCommitmentForm(form)')
+    assert.equal(calls[0][0], 'commitments')
+    const body = calls[0][1]
+    assert.equal(body.watch.type, 'source_change')
+    assert.equal(body.successCriteria, form.values.focus)
+    assert.deepEqual(JSON.parse(JSON.stringify(body.scope)), { memory:false, urls:[], research:true, searchQuery:'周末工作坊' })
+    assert.equal(calls.length, enabled ? 1 : 2)
+    if (!enabled) assert.deepEqual(JSON.parse(JSON.stringify(calls[1])), ['settings', {config:{proactive:{research:{enabled:true,discoverChats:false}}}}])
+  }
+})
+
+test('a disabled provider, offline search, remote consent or invalid watch cannot silently activate research', async () => {
+  for (const [localTools, ready, order, query] of [
+    [true, false, ['scrape'], 'workshops'], [true, true, ['none'], 'workshops'],
+    [false, true, ['scrape'], 'workshops'], [true, true, ['scrape'], '   '],
+  ]) {
+    const h = harness()
+    let requests = 0
+    h.context.save = async () => { requests++ }
+    const { status } = formFixture(h, { searchQuery:query, enableResearch:'on' })
+    h.run(`S.boot={localTools:${localTools},config:{upstreamConfigured:${ready},search:{enabled:true,order:${JSON.stringify(order)}}}}
+      COMMITMENTS.research={enabled:false};COMMITMENTS.editor={mode:'watch'};api=save`)
+    await h.run('saveCommitmentForm(form)')
+    assert.ok(status.textContent)
+    assert.equal(requests, 0)
+    assert.equal(h.run('COMMITMENTS.editor.mode'), 'watch')
+  }
+})
+
+test('topic edits cannot silently switch to model-chosen queries and keep pause and failures visible', async () => {
+  const h = harness()
+  const calls = []
+  h.context.save = async (path, { body }) => { calls.push(body) }
+  const { form } = formFixture(h, { ...fields, research:'on', searchQuery:'研究会议' })
+  h.run(`api=save;COMMITMENTS.editor={id:'g1',revision:1,mode:'edit'}`)
+  await h.run('saveCommitmentForm(form)')
+  assert.equal(calls[0].scope.searchQuery, '研究会议')
+  form.values.searchQuery = ''
+  h.run(`COMMITMENTS.editor={id:'g1',revision:2,mode:'edit'}`)
+  await h.run('saveCommitmentForm(form)')
+  assert.equal(calls.length, 1, 'a blank query must not enable broader research')
+  const html = h.run(`commitmentHtml({id:'g1',status:'active',scope:{research:true,searchQuery:'<img>'},preparation:{state:'idle'},watch:{search:{failed:true}}},[])`)
+  assert.doesNotMatch(html, /<img>/)
+  assert.match(html, /上次搜索未成功/)
+  assert.ok(html.indexOf('data-status="paused"') < html.indexOf('data-detail-key="watch-'))
 })
 
 test('goal save sends explicit sources, situation, and combined watch without inventing a deadline', async () => {
