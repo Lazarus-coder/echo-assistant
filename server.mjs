@@ -9,7 +9,7 @@ import { bindAddress, describeListener } from './lib/listener.mjs'
 import { promises as fs } from 'node:fs'
 import { loadConfig, saveConfig, upstreamCreds, deepMerge, checkLegacyProfile, ATTENTION_STYLES, P, DATA, ROOT } from './lib/config.mjs'
 import { loadEnvFile } from './lib/env.mjs'
-import { thinkingOptions } from './lib/upstream.mjs'
+import { modelRequestOptions, thinkingOptions } from './lib/upstream.mjs'
 import { log } from './lib/log.mjs'
 import { readJSON, writeJSON, nowIso, clip, assertId, newId } from './lib/util.mjs'
 import {
@@ -80,6 +80,7 @@ import { polishText, MODES } from './lib/polish.mjs'
 import { ingestFrame, companionStatus, pendingBubbles, setCompanion, openBubble, dismissBubble, expireBubble } from './lib/companion.mjs'
 import {
   UPSTREAM_PRESETS,
+  modelCredentials,
   SEARCH_PROVIDERS,
   searchBindingEnv,
   MEMORY_PROFILES,
@@ -390,10 +391,11 @@ async function connectMcp() {
 
 async function generateTitle(conversationId, userText, assistantText) {
   try {
-    const { apiKey, baseUrl } = upstreamCreds()
+    const { apiKey, baseUrl, configured } = upstreamCreds()
+    if (!configured) return
     const res = await fetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
-      headers: { authorization: `Bearer ${apiKey}`, 'content-type': 'application/json' },
+      ...modelRequestOptions(baseUrl, apiKey),
       body: JSON.stringify({
         model: cfg.upstream.utilityModel || cfg.upstream.defaultModel,
         messages: [
@@ -516,10 +518,12 @@ function wizardConnection(body) {
   }
   if (apiKey && !baseUrl) fail(runtimeText('server.missingKeyEndpoint'))
   if (/[\r\n]/.test(apiKey)) fail(runtimeText('server.multilineKey'))
-  if (changed && !apiKey) fail(runtimeText('server.replacementKeyRequired'))
+  const target = modelCredentials(baseUrl, apiKey || (changed ? '' : current.apiKey))
+  if (target.keyless && apiKey) fail(runtimeText('server.localModelNoKey'))
+  if (changed && !target.configured) fail(runtimeText('server.replacementKeyRequired'))
   if (changed && launchEnvNames.has(current.baseUrlEnv)) fail(runtimeText('server.restartForEnvChange', current.baseUrlEnv))
-  if (apiKey && apiKey !== current.apiKey && launchEnvNames.has(current.apiKeyEnv)) fail(runtimeText('server.restartForEnvChange', current.apiKeyEnv))
-  return { ...current, baseUrl, apiKey: apiKey || current.apiKey, changed }
+  if (apiKey && launchEnvNames.has(current.apiKeyEnv) && apiKey !== process.env[current.apiKeyEnv]) fail(runtimeText('server.restartForEnvChange', current.apiKeyEnv))
+  return { ...current, ...target, changed }
 }
 
 // Credential names come from the installed profile. A settings request may change their values.
@@ -565,7 +569,7 @@ function providerSettings(patch, supplied = {}) {
       patch.screen = { visionModel: '', ...patch.screen }
       patch.companion = { model: '', ...patch.companion }
     } else patch.upstream = { ...up, baseUrl }
-  }
+  } else if (current.keyless && env[current.apiKeyEnv]) fail(runtimeText('server.localModelNoKey'))
   for (const provider of providers) {
     const next = patch.search?.providers?.[provider.id]
     if (next === undefined) continue
@@ -601,12 +605,12 @@ function providerSettings(patch, supplied = {}) {
 }
 
 /** BYOK 引导页第二步用：拿 key 去问端点有哪些模型。 */
-async function discoverModels({ baseUrl, apiKey }) {
+async function discoverModels({ baseUrl, apiKey, configured }) {
   const base = String(baseUrl ?? '').replace(/\/+$/, '')
   if (!/^https?:\/\//.test(base)) throw new Error(runtimeText('server.fullUrlRequired'))
-  if (!apiKey) throw new Error(runtimeText('server.missingApiKey'))
+  if (!configured) throw new Error(runtimeText('server.missingApiKey'))
   const res = await fetch(`${base}/models`, {
-    headers: { authorization: `Bearer ${apiKey}` },
+    ...modelRequestOptions(base, apiKey),
     signal: AbortSignal.timeout(20000),
   })
   if (!res.ok) {
@@ -628,7 +632,7 @@ async function discoverModels({ baseUrl, apiKey }) {
 
 async function permissionsReport(req) {
   const listener = describeListener(server.address())
-  const { apiKey, baseUrl } = upstreamCreds()
+  const { configured } = upstreamCreds()
   const has = (cmd, args = ['--version']) =>
     new Promise((resolve) => {
       const p = spawn(cmd, args, { stdio: 'ignore' })
@@ -650,7 +654,7 @@ async function permissionsReport(req) {
     lanAddresses: listener.lanAddresses, lanUrl: listener.lanUrl,
     authRequired: cfg.requirePassword === true,
     canSetInitialPassword: !authState.passwordSet && isLocalToolsRequest(req),
-    configured: Boolean(apiKey && baseUrl),
+    configured,
     runningUnderLaunchd: process.ppid === 1 || Boolean(process.env.XPC_SERVICE_NAME),
     dataDir: DATA,
     tools: { swiftc, screencapture },
@@ -1165,7 +1169,7 @@ async function api(req, res, url) {
       if (authState.passwordSet) return send(res, 409, { error: 'password_exists', message: runtimeText('server.existingPassword') })
     }
     const connection = wizardConnection(body)
-    if (!connection.baseUrl || !connection.apiKey) return send(res, 400, { error: 'missing_connection', message: runtimeText('server.missingConnection') })
+    if (!connection.configured) return send(res, 400, { error: 'missing_connection', message: runtimeText('server.missingConnection') })
     const defaultModel = body.defaultModel ?? (connection.changed ? '' : cfg.upstream.defaultModel)
     if (typeof defaultModel !== 'string' || !defaultModel.trim()) return send(res, 400, { error: 'missing_model', message: runtimeText('server.missingDefaultModel') })
     for (const rows of [body.models, body.imageModels]) {
@@ -1179,7 +1183,7 @@ async function api(req, res, url) {
       if (p.needsKey && body.keys?.[p.envVar]) envValues[p.envVar] = String(body.keys[p.envVar]).trim()
     }
     if ((connection.changed || body.apiKey) && !launchEnvNames.has(connection.baseUrlEnv)) envValues[connection.baseUrlEnv] = connection.baseUrl
-    if (body.apiKey) envValues[connection.apiKeyEnv] = connection.apiKey
+    if (body.apiKey && connection.apiKey) envValues[connection.apiKeyEnv] = connection.apiKey
     const upstream = {}
     if (body.baseUrl) upstream.baseUrl = connection.baseUrl
     if (Array.isArray(body.models)) {
@@ -1577,12 +1581,12 @@ async function diagnostics() {
     agencyStats(),
   ])
   const convs = await listConversations()
-  const { apiKey, baseUrl } = upstreamCreds()
+  const { apiKey, baseUrl, configured } = upstreamCreds()
   return {
     version: VERSION,
     uptimeSeconds: Math.round((Date.now() - bootedAt) / 1000),
     auth: { passwordSet: Boolean((await readJSON(P.auth, {})).password) },
-    upstream: { hasKey: Boolean(apiKey), baseUrl, model: cfg.upstream.defaultModel },
+    upstream: { hasKey: Boolean(apiKey), configured, baseUrl, model: cfg.upstream.defaultModel },
     features: {
       search: cfg.search.enabled,
       memory: cfg.memory.enabled,
@@ -1977,7 +1981,8 @@ async function boot() {
   log.info(runtimeText('server.started', VERSION, listener.address, listener.port, envResult.loaded ? runtimeText('server.loaded') : runtimeText('server.none')))
   log.info(runtimeText('server.localAddress', listener.port))
   if (listener.lanUrl) log.info(runtimeText('server.lanAddress', listener.lanUrl))
-  log.info(runtimeText('server.upstreamStatus', upstreamCreds().baseUrl, upstreamCreds().apiKey ? runtimeText('server.configured') : runtimeText('server.missing'), cfg.upstream.defaultModel))
+  const { baseUrl, configured } = upstreamCreds()
+  log.info(runtimeText('server.upstreamStatus', baseUrl, configured ? runtimeText('server.configured') : runtimeText('server.missing'), cfg.upstream.defaultModel))
   log.info(runtimeText('server.memoryStatus', JSON.stringify(await memoryStats())))
   kickPreparation()
 }

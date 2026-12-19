@@ -4,6 +4,8 @@ Your model endpoint handles chat. Screen access, workspace tools, background res
 
 ## 1. Model API (BYOK) — no special permission
 
+The source build also supports the [local Ollama preset](getting-started.md#using-the-source-build) without a key. The steps below cover providers that require credentials.
+
 Echo talks to whatever OpenAI-compatible endpoint you configure. There is no bundled provider and no bundled key. Setup can be done three ways:
 
 1. **First-run wizard** (recommended): open the app → the wizard asks for *endpoint presets → key → models → memory profile → search chain → permissions*. Keys are written to `data/echo.env` (mode `600`), never to `config.json` and never to git.

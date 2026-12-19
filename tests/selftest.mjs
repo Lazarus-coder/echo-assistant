@@ -10,7 +10,7 @@
  *    将类型级奖励、沉默负奖励两项迁移为明确干预反馈、沉默未知；分数不与旧口径直接比较。
  *
  * 用法：node tests/selftest.mjs [--live] [--json] [--keep] [--port 8899]
- *  --live 会真的调用模型（搜索/对话/视觉/出图），没有 key 时自动跳过并标注。
+ *  --live 会真的调用模型（搜索/对话/视觉/出图），模型未配置时跳过并标注。
  */
 import { spawn } from 'node:child_process'
 import { promises as fs } from 'node:fs'
@@ -981,12 +981,11 @@ async function trackCompanion() {
 
 async function trackLive() {
   section('F 实时链路（会调用模型）')
-  const hasKey = Boolean((await req('/api/bootstrap')).json?.upstream?.hasKey)
-  if (!LIVE || !hasKey) {
-    check('F', '实时链路检查（--live 且具备 key 时执行）', !LIVE ? true : false, LIVE ? '缺少 API key' : '未启用 --live，跳过')
-    if (!LIVE) return
+  const ready = (await req('/api/bootstrap')).json?.config?.onboarding?.usable
+  if (!LIVE || !ready) {
+    check('F', '实时链路检查（--live 且已配置模型时执行）', !LIVE, LIVE ? '请先配置模型' : '未启用 --live，跳过')
+    return
   }
-  if (!hasKey) return
 
   // 搜索链路：抓取被第三方限流不是我们的 bug，要保证的是
   // 「结果能从链路拿到」+「被限流的引擎会被熔断，而不是每次白等」

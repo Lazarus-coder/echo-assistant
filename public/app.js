@@ -1187,6 +1187,10 @@ function keyPlaceholder() {
     ? '{{msg:leaveBlankToKeepTheCurrentKey}}' : '{{msg:enterTheKeyForThisEndpoint}}'
 }
 
+function keylessPreset() {
+  return W.catalog?.upstream?.some(p => p.keyless && p.baseUrl === W.baseUrl) ?? false
+}
+
 function stepEndpoint() {
   const preset = W.catalog.upstream.find((p) => p.baseUrl === W.baseUrl)?.baseUrl ?? ''
   const presets = W.catalog.upstream.map((p) => `<option value="${esc(p.baseUrl)}" ${p.baseUrl === preset ? 'selected' : ''}>${esc(p.label)}${p.baseUrl ? '' : '{{msg:wordSpace}}{{msg:enterManually}}'}</option>`).join('')
@@ -1194,11 +1198,12 @@ function stepEndpoint() {
     <div class="field"><label for="wPreset">{{html:providerPreset}}</label><select id="wPreset">${presets}</select></div>
     <div class="field"><label for="wBase">{{html:endpointBaseUrlOpenaiCompatibleUsuallyEnding}}</label>
       <input type="text" id="wBase" placeholder="https://your-endpoint/v1" value="${esc(W.baseUrl)}" /></div>
-    <div class="field"><label for="wKey">{{html:apiKeyStoredLocally}}</label>
-      <input type="password" id="wKey" placeholder="${keyPlaceholder()}" value="${esc(W.apiKey)}" /></div>
+    <div class="field" id="wKeyField" ${keylessPreset() ? 'hidden' : ''}><label for="wKey">{{html:apiKeyStoredLocally}}</label>
+      <input type="password" id="wKey" placeholder="${keyPlaceholder()}" value="${esc(W.apiKey)}" ${keylessPreset() ? 'disabled' : ''} /></div>
+    <p class="muted small" id="wLocalHint" ${keylessPreset() ? '' : 'hidden'}>{{html:localOllamaHint}}</p>
     <div class="row">
       <button class="btn small" data-w="test">{{html:testConnectionAndListModels}}</button>
-      <span class="muted small" role="status" id="wTestOut">${W.test ? (W.test.ok ? `{{msg:found}} ${W.test.count} {{msg:modelIds}}` : `✗ ${esc(W.test.error ?? '')}`) : '{{msg:youCanContinueWithAKnownModel}}'}</span>
+      <span class="muted small" role="status" id="wTestOut">${W.test ? (W.test.ok ? `{{msg:modelsFound}} · ${W.test.count}` : `✗ ${esc(W.test.error ?? '')}`) : '{{msg:youCanContinueWithAKnownModel}}'}</span>
     </div>`
 }
 
@@ -1300,7 +1305,7 @@ function stepDone() {
       <div class="chain-row"><span class="idx">3</span><span style="flex:1">{{html:memoryProfile}}<b>${esc(W.catalog.profiles[W.profile]?.label ?? W.profile)}</b></span></div>
       <div class="chain-row"><span class="idx">4</span><span style="flex:1">{{html:searchProviders}}<b>${esc(wizardSearchOrder())}</b></span></div>
     </div>
-    <p class="muted small" style="margin-top:12px">{{html:chooseFinishToSaveYourCredentialsTo}}</p>`
+    <p class="muted small" style="margin-top:12px">{{html:modelSettingsAreReadyChooseFinishTo}}</p>`
 }
 
 function bindWizard() {
@@ -1311,6 +1316,8 @@ function bindWizard() {
     W.baseUrl = baseUrl
     W.test = null
     W.apiKey = $('#wKey').value = ''
+    $('#wKeyField').hidden = $('#wKey').disabled = keylessPreset()
+    $('#wLocalHint').hidden = !keylessPreset()
     $('#wKey').placeholder = keyPlaceholder()
     $('#wPreset').value = W.catalog?.upstream?.find((p) => p.baseUrl === baseUrl)?.baseUrl ?? ''
     W.models = []
@@ -1325,7 +1332,7 @@ function bindWizard() {
       if (act === 'skip') { localStorage.setItem('echo.onboardSkipped', '1'); closeWizard(); return toast('{{msg:youCanRunSetupAgainFromSettings}}') }
       if (act === 'test') {
         syncEndpoint()
-        W.apiKey = $('#wKey').value.trim()
+        W.apiKey = keylessPreset() ? '' : $('#wKey').value.trim()
         $('#wTestOut').textContent = '{{msg:testing}}'
         const pending = Symbol()
         W.test = pending
@@ -1355,9 +1362,9 @@ function bindWizard() {
         // Collect this step before moving on.
         if (W.step === 0) {
           syncEndpoint()
-          W.apiKey = ($('#wKey')?.value ?? W.apiKey).trim()
+          W.apiKey = keylessPreset() ? '' : ($('#wKey')?.value ?? W.apiKey).trim()
           if (!W.baseUrl) return toast('{{msg:enterTheModelEndpointUrl}}', true)
-          if ((!W.catalog.onboarding.hasKey || W.baseUrl !== W.catalog.onboarding.baseUrl) && !W.apiKey) return toast('{{msg:enterTheApiKeyForThisEndpoint}}', true)
+          if (!keylessPreset() && (!W.catalog.onboarding.hasKey || W.baseUrl !== W.catalog.onboarding.baseUrl) && !W.apiKey) return toast('{{msg:enterTheApiKeyForThisEndpoint}}', true)
         } else if (W.step === 1) {
           if ($('#wModel')?.reportValidity() === false) return
           W.defaultModel = ($('#wModel')?.value ?? '').trim()

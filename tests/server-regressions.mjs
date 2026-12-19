@@ -116,14 +116,19 @@ try {
   const base = `http://127.0.0.1:${port}`
   app = spawn(process.execPath, ['--input-type=module', '-e', `
     import { promises as fs } from 'node:fs'
-    globalThis.fetch = async (url, { body: raw, headers, signal }) => {
-      const expectedKey = new URL(url).hostname === 'model.invalid' ? 'local-test-only' : 'new-fixture-key'
-      if (headers.authorization !== 'Bearer ' + expectedKey) throw new Error('Wrong fixture credential for endpoint')
+    globalThis.fetch = async (url, { body: raw, headers, signal, redirect }) => {
+      const local = ['http://127.0.0.1:11434/v1/models', 'http://127.0.0.1:11434/v1/chat/completions'].includes(url)
+      if (local) {
+        if (new Headers(headers).has('authorization') || redirect !== 'error') throw new Error('Unsafe local model request')
+      } else {
+        const expectedKey = new URL(url).hostname === 'model.invalid' ? 'local-test-only' : 'new-fixture-key'
+        if (headers.authorization !== 'Bearer ' + expectedKey) throw new Error('Wrong fixture credential for endpoint')
+      }
       if (url.endsWith('/models')) {
         await fs.appendFile(${JSON.stringify(discoveryFile)}, JSON.stringify(url) + '\\n')
         return Response.json({ data: [{ id: 'manual-chat' }] })
       }
-      if (!['https://model.invalid/v1/chat/completions', 'https://new-model.invalid/v1/chat/completions'].includes(url)) throw new Error('Unexpected request: ' + url)
+      if (!local && !['https://model.invalid/v1/chat/completions', 'https://new-model.invalid/v1/chat/completions'].includes(url)) throw new Error('Unexpected request: ' + url)
       const body = JSON.parse(raw)
       await fs.appendFile(${JSON.stringify(requestsFile)}, JSON.stringify({ ...body, endpoint: url }) + '\\n')
       if (!body.stream) {
@@ -596,6 +601,56 @@ try {
     const binding = moved.config.search.providers.custom.credentialRevision
     assert.ok(binding && (await fs.readFile(file, 'utf8')).includes('ECHO_SEARCH_BINDING_CUSTOM=' + binding + '\n'))
     await custom({ endpoint: '' })
+  })
+
+  await test('Ollama can discover, save and chat without borrowing a cloud key or weakening provider switches', async () => {
+    const get = async (route) => (await fetch(base + '/api/' + route)).json()
+    const discover = async (body) => (await post('onboarding/test', body)).json()
+    const before = (await get('bootstrap')).config
+    const cloud = { baseUrl: before.onboarding.baseUrl, defaultModel: before.defaultModel }
+    const local = { baseUrl: 'http://127.0.0.1:11434/v1', defaultModel: 'local-chat' }
+    const presets = (await get('providers')).upstream
+    assert.deepEqual(presets.filter(p => p.keyless).map(p => p.baseUrl), [local.baseUrl])
+    const probes = (await jsonLines(discoveryFile)).length
+    for (const baseUrl of [local.baseUrl + '/other', 'http://127.0.0.1:11435/v1', 'http://127.0.0.1.example.invalid:11434/v1']) {
+      assert.equal((await discover({ baseUrl })).ok, false)
+    }
+    assert.equal((await discover({ ...local, apiKey: 'unexpected-key' })).ok, false)
+    assert.equal((await discover({ baseUrl: local.baseUrl + '/' })).ok, true)
+    assert.deepEqual((await jsonLines(discoveryFile)).slice(probes), [local.baseUrl + '/models'])
+    assert.equal((await get('providers')).onboarding.baseUrl, cloud.baseUrl, 'discovery is read-only')
+
+    const saved = await (await post('onboarding/complete', local)).json()
+    assert.equal(saved.onboarding.usable, true)
+    assert.equal(saved.onboarding.hasKey, false)
+    assert.equal(saved.config.upstreamConfigured, true)
+    assert.equal((await get('permissions')).configured, true)
+    assert.equal((await get('bootstrap')).upstream.configured, true)
+    assert.equal((await discover({})).ok, true)
+    const conversation = await (await post('conversations', {})).json()
+    const stream = await (await post('chat', { conversationId: conversation.id, userText: 'local fixture' })).text()
+    assert.match(stream, /Fixture completed/)
+    const calls = async () => (await jsonLines(requestsFile)).filter(r => r.endpoint === local.baseUrl + '/chat/completions')
+    assert.ok((await calls()).some(r => r.stream && r.model === local.defaultModel))
+    await waitUntil(async () => (await calls()).some(r => !r.stream))
+
+    assert.equal((await discover(cloud)).ok, false)
+    assert.equal((await post('onboarding/complete', cloud)).status, 400)
+    assert.equal((await patch('settings', { config: { upstream: cloud } })).status, 400)
+    assert.equal((await patch('settings', { env: { ECHO_SERVER_TEST_KEY: 'unexpected-key' } })).status, 400)
+    const env = await fs.readFile(path.join(dataDir, 'echo.env'), 'utf8')
+    assert.ok(env.includes('ECHO_SERVER_TEST_KEY=new-fixture-key\n'), 'saved credential stays untouched while local')
+    assert.equal((await post('onboarding/complete', { ...cloud, apiKey: 'new-fixture-key' })).status, 200)
+    assert.equal((await discover({})).ok, true)
+
+    assert.equal((await patch('settings', { env: { OPENAI_BASE_URL: local.baseUrl, ECHO_SERVER_TEST_KEY: 'unexpected-key' } })).status, 400)
+    assert.equal((await patch('settings', { env: { OPENAI_BASE_URL: local.baseUrl, ECHO_SERVER_TEST_KEY: '' } })).status, 200)
+    assert.equal((await get('providers')).onboarding.hasKey, false)
+    assert.equal((await discover({})).ok, true)
+    assert.equal((await post('onboarding/complete', local)).status, 200)
+    assert.doesNotMatch(await fs.readFile(path.join(dataDir, 'echo.env'), 'utf8'), /ECHO_SERVER_TEST_KEY=/)
+    const restore = { ...cloud, models: before.models, utilityModel: before.utilityModel }
+    assert.equal((await patch('settings', { config: { upstream: restore }, env: { ECHO_SERVER_TEST_KEY: 'new-fixture-key' } })).status, 200)
   })
 
   await test('legacy settings default to balanced and a valid interruption style survives profile changes', async () => {

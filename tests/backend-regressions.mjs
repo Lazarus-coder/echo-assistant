@@ -18,7 +18,7 @@ await fs.writeFile(process.env.ECHO_CONFIG, JSON.stringify({
 }))
 
 const { streamChat, thinkingOptions } = await import('../lib/upstream.mjs')
-const { loadConfig, saveConfig } = await import('../lib/config.mjs')
+const { loadConfig, saveConfig, upstreamCreds } = await import('../lib/config.mjs')
 const { bindAddress, describeListener } = await import('../lib/listener.mjs')
 await test('new profiles stay local and only an effective LAN listener advertises an address', async () => {
   assert.equal((await loadConfig()).bind, 'local')
@@ -106,6 +106,36 @@ try {
       globalThis.fetch = oldFetch
     }
   })
+  await test('the exact Ollama preset keeps inherited keys out of utility, vision and summary requests', async () => {
+    const originalUrl = process.env.ECHO_BACKEND_TEST_URL
+    const originalKey = process.env.ECHO_BACKEND_TEST_KEY
+    const local = 'http://127.0.0.1:11434/v1'
+    try {
+      process.env.ECHO_BACKEND_TEST_URL = local + '/'
+      assert.equal(upstreamCreds(cfg).apiKey, '')
+      globalThis.fetch = async (url, options) => {
+        assert.ok([local + '/chat/completions', local + '/responses'].includes(url))
+        assert.equal(new Headers(options.headers).has('authorization'), false)
+        assert.equal(options.redirect, 'error')
+        if (url.endsWith('/responses')) return Response.json({ output: [{ type: 'output_text', text: 'Local fixture' }] })
+        return Response.json({ choices: [{ message: { content: '{"ok":true}' } }] })
+      }
+      assert.equal((await jsonTask({ system: 'test', user: 'test' })).json.ok, true)
+      assert.equal((await nativeSearch('test')).answer, 'Local fixture')
+      assert.equal((await upstreamChatWithImage({ model: 'vision', prompt: 'test', imageDataUrl: 'data:image/png;base64,YQ==' })).ok, true)
+      delete process.env.ECHO_BACKEND_TEST_KEY
+      assert.equal(upstreamCreds(cfg).configured, true)
+      const conv = await seededConversation()
+      assert.equal((await updateDigest({ conv, cfg, force: true })).updated, true)
+      process.env.ECHO_BACKEND_TEST_URL = originalUrl
+      assert.equal(upstreamCreds(cfg).configured, false, 'custom loopback endpoints still require their own key')
+    } finally {
+      process.env.ECHO_BACKEND_TEST_URL = originalUrl
+      process.env.ECHO_BACKEND_TEST_KEY = originalKey
+      globalThis.fetch = originalFetch
+    }
+  })
+
   await test('concurrent settings saves cannot undo a workspace permission revocation', async () => {
     await saveConfig({ harness: { enabled: true, allowShell: true } })
     await Promise.all([

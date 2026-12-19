@@ -17,7 +17,7 @@ Plan a change, edit a project, run its checks, and keep track of the work in cha
 
 ---
 
-Echo brings conversations, personal context, and ongoing goals into one place. Start with a question, keep what matters, and return to a clear next step. Choose your own compatible model endpoint and API key; Echo runs on your Mac and stores its records there.
+Echo runs on your Mac and keeps your conversations, personal context and ongoing goals there. Choose a compatible provider or use the source build with a downloaded [Ollama model](docs/getting-started.md#using-the-source-build) without an API key.
 
 **Choose your language.** In alpha.10, choose English or Simplified Chinese during sign-in or setup, or change it later under **Settings → Language**. Echo uses that language for the interface, system instructions and new reminders. Your original chat history stays readable as written. [Alpha.10 notes](docs/release-notes-0.1.0-alpha.10.md)
 

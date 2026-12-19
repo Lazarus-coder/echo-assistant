@@ -24,6 +24,8 @@ The installer places Echo and its data under `~/Library/Application Support/Echo
 
 ### Using the source build
 
+**Use a model on this Mac.** Start [Ollama](https://docs.ollama.com/api/openai-compatibility) with a downloaded model. Choose **Ollama (local)** during setup, then **Check connection** and select the model. Echo sends no API key and follows no model redirects at `http://127.0.0.1:11434/v1`. An existing provider key stays saved. Switching back to a different endpoint requires its key. Use a different address for a proxy that needs authentication. Ollama can also serve cloud models. For local chat, choose a downloaded model and turn off web search, background web research and external tools.
+
 In the source build, **Goals** replaces the **Proactive assistance** tab. Open it to add a goal, adjust background research, or open **Reminder preview**. Use **Catch up** in the chat header to return to work. During setup, **Check connection** lists available models. Optional model choices are under **Background and image models**.
 
 ## Choose your access and data settings

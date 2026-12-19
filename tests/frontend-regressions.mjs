@@ -524,6 +524,37 @@ test('changing wizard endpoints clears credentials and discards pending discover
   assert.equal(h.run('W.defaultModel'), '')
 })
 
+test('only the local Ollama preset can continue without a key and switching clears secrets', async () => {
+  const h = harness('en')
+  const wizard = h.get('#wizard')
+  const next = element()
+  next.dataset.w = 'next'
+  wizard.querySelectorAll = selector => selector === '[data-w]' ? [next] : []
+  wizard.querySelector = h.get
+  const local = 'http://127.0.0.1:11434/v1'
+  h.context.local = local
+  h.get('#wKey').value = 'cloud-fixture'
+  h.run(`Object.assign(W, { open:true, step:0, baseUrl:'https://cloud.invalid/v1', apiKey:'cloud-fixture',
+    catalog: { upstream:[{baseUrl:local, label:'Local', keyless:true}], onboarding:{hasKey:true, baseUrl:'https://cloud.invalid/v1'} } })
+    renderWizard = () => {}; toast = () => {}; bindWizard()`)
+  const select = value => h.get('#wPreset').dispatch('change', { target: { value } })
+  await select(local + '/')
+  assert.equal(h.get('#wKey').disabled, true)
+  assert.equal(h.get('#wKey').value, '')
+  assert.equal(h.run('W.apiKey'), '')
+  assert.match(h.run('stepEndpoint()'), /No API key needed/)
+  await select(local + '/other')
+  assert.equal(h.get('#wKeyField').hidden, false)
+  assert.equal(h.get('#wKey').disabled, false)
+  await next.dispatch('click')
+  assert.equal(h.run('W.step'), 0)
+  await select(local)
+  h.get('#wKey').value = 'autofilled'
+  await next.dispatch('click')
+  assert.equal(h.run('W.apiKey'), '')
+  assert.equal(h.run('W.step'), 1)
+})
+
 test('BYOK discovery keeps the choice open when the account has several models', async () => {
   const h = harness()
   const wizard = h.get('#wizard')
