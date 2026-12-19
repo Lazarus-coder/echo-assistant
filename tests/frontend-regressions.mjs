@@ -103,6 +103,7 @@ function harness(language = 'zh-CN') {
     console,
   })
   vm.runInContext(programs[language], context)
+  get('#gate').hidden = true
   return {
     context,
     get,
@@ -172,6 +173,100 @@ test('password errors use the gate language before a profile is accessible', asy
   }
 })
 
+function gateFixture(language = 'en') {
+  const h = harness(language)
+  h.context.URLSearchParams = URLSearchParams
+  h.context.location = { search: '?lang=' + language }
+  h.get('#toasts').replaceChildren = () => {}
+  h.get('#wizard').replaceChildren = () => { h.get('#wizard').innerHTML = '' }
+  return h
+}
+
+test('a service failure offers a bootstrap retry without asking for or submitting a password', async () => {
+  for (const language of ['en', 'zh-CN']) {
+    const h = gateFixture(language), paths = []
+    h.context.fetch = async path => {
+      paths.push(path)
+      if (paths.length === 1) throw new Error('unreachable')
+      return Response.json({ error: 'unauthorized' }, { status: 401 })
+    }
+    await h.run('startApp()')
+    assert.ok(h.get('#gateInput').hidden && h.get('#gateInput').disabled)
+    assert.match(h.get('#gateSubmit').textContent, language === 'en' ? /Try again/ : /重试/)
+    await h.get('#gateForm').dispatch('submit', { preventDefault() {} })
+    assert.deepEqual(paths, ['/api/bootstrap', '/api/bootstrap'])
+    assert.ok(!h.get('#gateInput').hidden && !h.get('#gateInput').disabled)
+    assert.equal(h.get('#gateInput').autocomplete, 'current-password')
+  }
+})
+
+test('session expiry closes setup, clears credentials and stops polling without clearing a subsequent login attempt', async () => {
+  const h = gateFixture()
+  h.get('#wizard').innerHTML = 'Synthetic setup fields'
+  h.run(`S.boot = {localTools:true}; W.open = true; W.apiKey = W.password = 'fixture'; W.keys = {example:'fixture'}
+    startPolling(); showGate('again')`)
+  assert.ok(h.get('#app').hidden && h.get('#wizard').hidden)
+  assert.equal(h.get('#wizard').innerHTML, '')
+  assert.ok(h.run('!W.open && !W.password && !W.apiKey && !Object.keys(W.keys).length && S.poll === null'))
+  h.get('#gateInput').value = 'in progress'
+  h.run("showGate('again')")
+  assert.equal(h.get('#gateInput').value, 'in progress')
+})
+
+test('an older poll and permission check cannot bring back signed-out settings or the setup dialog', async () => {
+  const h = gateFixture()
+  let bootstrap, permissions
+  h.context.load = path => new Promise(resolve => {
+    if (path === 'bootstrap') bootstrap = resolve
+    if (path === 'permissions') permissions = resolve
+  })
+  const next = element()
+  next.isConnected = true
+  next.dataset.w = 'next'
+  h.get('#wizard').querySelectorAll = selector => selector === '[data-w]' ? [next] : []
+  const select = h.document.querySelector
+  h.document.querySelector = selector => selector === '.edit-box' ? null : select(selector)
+  h.run(`S.boot = {localTools:true}; W.open = true; W.step = 3; api = load;
+    renderWizard = () => { throw Error("Setup reopened") }; bindWizard(); startPolling()`)
+  const poll = h.tickIntervals()
+  const pending = next.dispatch('click')
+  h.run("showGate('again')")
+  permissions({ tools: {} })
+  bootstrap({ localTools:true, config:{}, conversations:[] })
+  await Promise.all([pending, poll])
+  assert.ok(h.run('!W.open && !S.boot'))
+})
+
+test('access password changes include the current password only when required and retry inline', async () => {
+  for (const required of [true, false]) {
+    const h = harness('en'), dialog = h.get('#passwordDialog'), form = h.get('#passwordForm')
+    const button = element(), calls = []
+    button.dataset.action = 'set-passwd'
+    dialog.showModal = () => { dialog.open = true }
+    dialog.close = () => { dialog.open = false }
+    h.context.event = { target: { closest: () => button } }
+    h.context.fetch = async (path, options) => {
+      calls.push([path, JSON.parse(options.body)])
+      return calls.length === 1 && required
+        ? Response.json({ error: 'bad_current' }, { status: 401 }) : Response.json({ ok: true })
+    }
+    await h.run(`S.boot = {localTools:true,config:{auth:{required:${required},passwordSet:true}}}
+      renderSettingsPanel = async () => {}; handleAction(event)`)
+    h.get('#currentPassword').value = 'current'
+    h.get('#newPassword').value = 'replacement'
+    const submit = () => form.dispatch('submit', { preventDefault() {} })
+    if (required) {
+      await Promise.all([submit(), submit()])
+      assert.ok(dialog.open && h.run('Boolean(S.boot)'))
+      assert.match(h.get('#passwordError').textContent, /current password is incorrect/)
+      assert.equal(calls.length, 1)
+    }
+    await submit()
+    assert.ok(!dialog.open)
+    assert.deepEqual(calls.at(-1), ['/api/password', { next: 'replacement', ...(required ? { current: 'current' } : {}) }])
+  }
+})
+
 test('provider-defined group labels remain plain text and may match object keys', () => {
   const h = harness('en')
   const html = h.run('modelOptionsHtml([{id:"m", group:"__proto__", label:"My model"}, {id:"b", group:"<custom>", label:"<B>"}], "m")')
@@ -206,7 +301,7 @@ test('settings save submits config and provider keys', async () => {
   const h = harness()
   const calls = []
   h.context.recordSettings = async (path, options) => { calls.push({ path, options }); return {} }
-  h.run('api = recordSettings; boot = async () => {}; toast = () => {}')
+  h.run('S.boot = {localTools:true}; api = recordSettings; boot = async () => {}; toast = () => {}')
   h.get('#setModel').value = 'test-model'
   h.get('#setImageModel').value = 'test-image'
   h.get('#setTemp').value = '0.4'
@@ -247,7 +342,7 @@ test('reopening settings removes the stale form before fetching and ignores an e
     if (route === 'settings') return new Promise((resolve, reject) => pending.push({ resolve, reject }))
     return route === 'providers' ? { profiles: {} } : null
   }
-  h.run('S.boot = { config: {} }; api = settingsApi')
+  h.run('S.boot = { localTools:true, config: {} }; api = settingsApi')
   const el = h.get('#panelSettings')
   el.innerHTML = '<select id="setAttentionStyle"></select><button data-action="save-settings">保存设置</button>'
   const first = h.run('renderSettingsPanel()')
@@ -283,16 +378,49 @@ test('Prepare ahead reads metadata only on the host and explains each model dest
     }
     const panel = h.get('#panelSettings')
     await h.run('S.boot = {localTools:false}; api = load; renderSettingsPanel()')
-    assert.doesNotMatch(panel.innerHTML, /setAhead/)
-    assert.ok(!reads.some(route => route.startsWith('ahead')))
+    assert.doesNotMatch(panel.innerHTML, /setAhead|setAuthRequired|rerun-wizard|save-settings|data-action="wipe"/)
+    assert.match(panel.innerHTML, /data-language[\s\S]*cycle-theme[\s\S]*data-action="logout"/)
+    await h.run('openWizard(); saveSettings()')
+    assert.deepEqual(reads, [])
     await h.run('S.boot.localTools = true; renderSettingsPanel()')
+    assert.match(panel.innerHTML, /id="setModel" disabled/)
+    assert.match(panel.innerHTML, /id="setImageModel" disabled/)
     assert.match(panel.innerHTML, language === 'en' ? /automatically sends a project memory/ : /自动将一条项目记忆/)
     assert.match(panel.innerHTML, language === 'en' ? /stay on this Mac/ : /仅留在这台 Mac 上/)
+    assert.match(panel.innerHTML, /id="setAuthRequired"[^>]+disabled/)
     assert.doesNotMatch(panel.innerHTML, /id="setAhead"[^>]*checked/)
     destination = 'device'
     await h.run('renderSettingsPanel()')
     assert.match(panel.innerHTML, language === 'en' ? /on this Mac using a project memory/ : /自动在这台 Mac 上/)
     assert.deepEqual(reads.filter(route => route.startsWith('ahead')), ['ahead?settings=1', 'ahead?settings=1'])
+  }
+})
+
+test('a disabled search service and missing chat model are reflected in Chat options without changing preferences', () => {
+  const h = harness()
+  h.storage.set('echo.search', 'on')
+  h.run('S.boot = {localTools:false,config:{upstreamConfigured:false,search:{enabled:false}}}; updateComposer()')
+  assert.ok(h.get('#modelSelect').disabled && h.get('#searchSelect').disabled)
+  assert.ok(h.get('#connectionNotice button').hidden)
+  assert.equal(h.get('#searchSelect').value, 'off')
+  assert.equal(h.storage.get('echo.search'), 'on')
+  h.run('S.boot.config = {upstreamConfigured:true,defaultModel:"chat",search:{enabled:true,order:["none"]}}; updateComposer()')
+  assert.ok(!h.get('#modelSelect').disabled && h.get('#searchSelect').disabled)
+  h.run('S.boot.config.search.order = ["scrape"]; updateComposer()')
+  assert.equal(h.get('#searchSelect').disabled, false)
+})
+
+test('Prepare ahead explains paused, unavailable and failed attempts without putting project text in Settings', () => {
+  for (const language of ['en', 'zh-CN']) {
+    const h = harness(language)
+    h.run('S.boot = {localTools:true}')
+    const statuses = ['device_unavailable', 'provider_unavailable', 'paused', 'waiting', 'preparing', 'failed', 'ready']
+    const labels = statuses.map(status => h.run(`aheadStatusLabel("${status}")`))
+    assert.equal(new Set(labels).size, statuses.length)
+    assert.ok(labels.every(Boolean))
+    const html = h.run(`aheadSettingsHtml({enabled:true,destination:'device',destinationKey:'example',status:'device_unavailable',item:{project:'private topic'}})`)
+    assert.ok(html.includes(labels[0]))
+    assert.doesNotMatch(html, /private topic/)
   }
 })
 
@@ -515,7 +643,7 @@ test('reply memory details load on opening, discard earlier responses on reopeni
 
 test('reopening setup preserves the manual model, utility model and offline search choice', async () => {
   const h = harness()
-  h.run(`S.boot = { config: { defaultModel: 'manual-chat', utilityModel: 'small', models: [{ id: 'manual-chat' }] } };
+  h.run(`S.boot = { localTools:true, config: { defaultModel: 'manual-chat', utilityModel: 'small', models: [{ id: 'manual-chat' }] } };
     api = async () => ({ onboarding: { searchOrder: ['none'], profile: 'light' } });
     renderWizard = syncScrim = () => {}`)
   await h.run('openWizard()')
@@ -653,7 +781,7 @@ test('saving unchanged memory profile preserves individual settings', async () =
   const calls = []
   h.context.recordSettings = async (_path, options) => { calls.push(JSON.parse(JSON.stringify(options.body))); return {} }
   h.run(`api = recordSettings; boot = async () => {}; toast = () => {};
-    S.boot = { config: { memory: { profile: "standard" } } }`)
+    S.boot = { localTools:true, config: { memory: { profile: "standard" } } }`)
   h.get('#setProfile').value = 'standard'
   h.get('#setExtract').checked = false
   await h.run('saveSettings()')
@@ -730,7 +858,7 @@ test('auth checkbox changes persist and failed updates restore the toggle', asyn
       calls.push({ path, options })
       return new Promise((resolve, reject) => { finish = resolve; fail = reject })
     }
-    h.run(`api = updateAuth; boot = async () => {};
+    h.run(`S.boot = {localTools:true}; api = updateAuth; boot = async () => {};
       renderSettingsPanel = async () => {}; toast = () => {}`)
     const input = h.get('#setAuthRequired')
     input.id = 'setAuthRequired'
@@ -751,7 +879,7 @@ test('auth checkbox changes persist and failed updates restore the toggle', asyn
 
 test('auth toggle stays saved when only the subsequent refresh fails', async () => {
   const h = harness()
-  h.run(`api = async () => ({ required: true });
+  h.run(`S.boot = {localTools:true}; api = async () => ({ required: true });
     boot = async () => { throw new Error("Refresh failed") };
     toast = () => {}`)
   const input = h.get('#setAuthRequired')

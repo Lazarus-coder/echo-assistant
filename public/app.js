@@ -52,6 +52,7 @@ async function api(path, { method = 'GET', body, raw = false } = {}) {
     const result = await res.clone().json().catch(() => ({}))
     const gateMessage = {
       bad_password: '{{msg:incorrectPassword}}',
+      bad_current: '{{msg:incorrectCurrentPassword}}',
       weak: '{{msg:useAtLeastSixCharacters}}',
       setup_from_loopback_only: '{{msg:setPasswordOnHost}}',
       too_many_attempts: '{{msg:loginRateLimited}}',
@@ -318,39 +319,62 @@ addEventListener('storage', event => {
 
 /* ---------------------------------- gate ----------------------------------- */
 
-let gateMode = 'first'
+let gateMode
 function showGate(mode) {
+  clearInterval(S.poll)
+  S.poll = null
+  if (gateMode === mode && !$('#gate').hidden && !S.boot) return
   closeMenus()
+  if (W.open) closeWizard()
+  if ($('#passwordDialog').open) $('#passwordDialog').close()
   if ($('#catchUp').open) $('#catchUp').close()
   if ($('#localNotes').open) $('#localNotes').close()
+  $('#drawer').hidden = true
+  $('#toasts').replaceChildren()
+  syncScrim()
   clearBrief()
   gateMode = mode ?? 'again'
   S.boot = null
+  $('#app').hidden = true
   if (!new URLSearchParams(location.search).has('lang')) {
     const preferred = localStorage.getItem('echo.language') || (/^zh\b/i.test(navigator.language) ? 'zh-CN' : 'en')
     if (preferred !== UI_LANGUAGE && supportedLanguage(preferred)) return navigateLanguage(preferred)
   }
   $('#gateLanguage').innerHTML = languageSelector()
-  $('#app').hidden = true
   $('#gate').hidden = false
+  $('#gateError').hidden = true
+  const retry = gateMode === 'retry'
   $('#gateTitle').textContent = gateMode === 'first' ? '{{msg:setAPassword}}' : 'Echo'
-  $('#gateHint').textContent = gateMode === 'first' ? '{{msg:setAPasswordOnThisMacAt}}' : '{{msg:enterYourPassword}}'
-  $('#gateSubmit').textContent = gateMode === 'first' ? '{{msg:createPasswordAndSignIn}}' : '{{msg:signIn}}'
+  $('#gateHint').textContent = retry ? '{{msg:startUnavailable}}' : gateMode === 'first' ? '{{msg:setAPasswordOnThisMacAt}}' : '{{msg:enterYourPassword}}'
+  $('#gateSubmit').textContent = retry ? '{{msg:retryStartup}}' : gateMode === 'first' ? '{{msg:createPasswordAndSignIn}}' : '{{msg:signIn}}'
+  $('#gateInput').disabled = $('#gateInput').hidden = retry
+  $('#gateInput').autocomplete = gateMode === 'first' ? 'new-password' : 'current-password'
   $('#gateInput').value = ''
-  setTimeout(() => $('#gateInput').focus(), 60)
+  setTimeout(() => $(retry ? '#gateSubmit' : '#gateInput').focus(), 60)
+}
+
+async function startApp() {
+  try { await boot() } catch (err) {
+    if (err.status !== 401) showGate('retry')
+  }
 }
 
 $('#gateForm')?.addEventListener('submit', async (e) => {
   e.preventDefault()
-  const password = $('#gateInput').value
+  const submit = $('#gateSubmit')
+  if (submit.disabled) return
+  submit.disabled = true
   $('#gateError').hidden = true
   try {
-    await api(gateMode === 'first' ? 'password' : 'login', { method: 'POST', body: gateMode === 'first' ? { password } : { password } })
-    await boot()
+    if (gateMode !== 'retry') {
+      await api(gateMode === 'first' ? 'password' : 'login', { method: 'POST', body: { password: $('#gateInput').value } })
+      $('#gateInput').value = ''
+    }
+    await startApp()
   } catch (err) {
-    $('#gateError').textContent = err.message
+    $('#gateError').textContent = err.status ? err.message : '{{msg:startUnavailable}}'
     $('#gateError').hidden = false
-  }
+  } finally { submit.disabled = false }
 })
 
 /* --------------------------------- sidebar --------------------------------- */
@@ -1129,6 +1153,10 @@ function visibleWorkspaceMode() {
 function updateComposer() {
   const cfg = S.boot?.config ?? {}
   const ready = chatReady()
+  $('#modelSelect').disabled = !ready
+  const search = $('#searchSelect')
+  search.disabled = webSearchOff()
+  if (search.disabled) search.value = 'off'
   const drawing = Boolean(S.drawing && S.drawing === S.current)
   const busy = Boolean(S.stream || S.selecting || S.preparing || S.uploading || drawing)
   const mode = visibleWorkspaceMode()
@@ -1146,7 +1174,9 @@ function updateComposer() {
   draw.disabled = !cfg.upstreamConfigured || busy || Boolean(S.drawing)
   $('[data-action="draw"] span').textContent = drawing ? '{{msg:drawing}}' : '{{msg:draw}}'
   $('#connectionNotice').hidden = ready
-  $('#connectionText').textContent = cfg.upstreamConfigured ? '{{msg:chooseADefaultModelInSetupYour}}' : '{{msg:connectYourModelToStartYouCan}}'
+  $('#connectionNotice button').hidden = !S.boot?.localTools
+  $('#connectionText').textContent = !S.boot?.localTools ? '{{msg:hostModelSetup}}'
+    : cfg.upstreamConfigured ? '{{msg:chooseADefaultModelInSetupYour}}' : '{{msg:connectYourModelToStartYouCan}}'
   $('#composerHint').textContent = matchMedia('(pointer: coarse)').matches
     ? '{{msg:enterForANewLineClickSend}}'
     : '{{msg:enterToSendShiftEnterForA}}'
@@ -1270,7 +1300,9 @@ const W = {
 const STEPS = ['{{msg:endpoint}}', '{{msg:models}}', '{{msg:memory}}', '{{msg:search}}', '{{msg:permissions}}', '{{msg:finish}}']
 
 async function openWizard() {
+  if (!S.boot?.localTools) return
   const cat = await api('providers')
+  if (!S.boot?.localTools) return
   W.catalog = cat
   if (!W.open) W.returnFocus = document.activeElement
   W.open = true
@@ -1540,7 +1572,12 @@ function bindWizard() {
         }
         if (W.step < STEPS.length - 1) {
           W.step++
-          if (W.step === 4 && !W.perms) W.perms = await api('permissions').catch(() => null)
+          if (W.step === 4 && !W.perms) {
+            btn.disabled = true
+            const perms = await api('permissions').catch(() => null)
+            if (!W.open || !btn.isConnected || W.step !== 4) return
+            W.perms = perms
+          }
           return renderWizard()
         }
         btn.disabled = true
@@ -2311,13 +2348,13 @@ async function reviewMemory() {
 }
 
 async function renderMemoryPanel() {
-  const [mem, dream, forgetting, screen] = await Promise.all([api('memory'), api('dream'), api('memory/forgetting'), api('screen')])
+  const [mem, dream, forgetting, screen] = await Promise.all([api('memory'), api('dream'), api('memory/forgetting'), S.boot?.localTools ? api('screen') : null])
   const panel = $('#panelMemory')
   if (!$('#memoryContents', panel)) panel.innerHTML = `<div id="memoryContents" class="memory-contents"></div><details id="relationshipSection" class="fold relationship-section"><summary>{{html:interactionPreferences}} <span class="muted small">{{html:howEchoResponds}}</span></summary><div id="relationshipBody" class="fold-body"><p class="muted small" role="status">{{html:expandToLoad}}</p></div></details>`
   const el = $('#memoryContents', panel)
   const f = mem.stats.forgetting ?? {}
   el.innerHTML = `
-    ${screen.screen.enabled ? screenBlock(screen) : ''}
+    ${screen?.screen.enabled ? screenBlock(screen) : ''}
 
     <div class="sect">
       <h3 class="agency-title">{{html:savedFacts}}</h3>
@@ -2631,8 +2668,8 @@ function renderResearchStatus(research = {}) {
     const signature = JSON.stringify([research.enabled, research.discoverChats])
     if (holder.dataset.signature !== signature) {
       const expanded = $('.research-options', holder)?.open
-      holder.innerHTML = researchSettingsHtml(research)
-      if (expanded) $('.research-options', holder).open = true
+      holder.innerHTML = S.boot?.localTools ? researchSettingsHtml(research) : '<p class="muted small">{{html:researchOnHost}}</p>'
+      if (expanded && S.boot?.localTools) $('.research-options', holder).open = true
       holder.dataset.signature = signature
     }
   }
@@ -3380,14 +3417,23 @@ function renderProactiveOverview(p, dream, agency) {
 
 let settingsRequest = 0
 
+function aheadStatusLabel(status) {
+  return {
+    device_unavailable: '{{msg:aheadDeviceUnavailable}}', provider_unavailable: '{{msg:aheadProviderUnavailable}}',
+    paused: '{{msg:aheadPaused}}', waiting: '{{msg:aheadWaiting}}', preparing: '{{msg:aheadPreparing}}',
+    failed: '{{msg:aheadFailed}}', ready: '{{msg:aheadReady}}',
+  }[status] ?? ''
+}
+
 function aheadSettingsHtml(ahead) {
   if (!S.boot?.localTools) return ''
   if (!ahead?.destinationKey || !['provider', 'device'].includes(ahead.destination)) {
     return '<p class="muted small">{{html:aheadSettingsFailed}}</p>'
   }
   return `<label class="switch"><span>{{html:prepareAhead}}</span>
-    <input type="checkbox" id="setAhead" aria-describedby="aheadHelp" data-destination-key="${esc(ahead.destinationKey)}" ${ahead.enabled === true ? 'checked' : ''} /></label>
-    <p id="aheadHelp" class="muted small">${ahead.destination === 'provider' ? '{{html:aheadProvider}}' : '{{html:aheadDevice}}'} {{html:aheadPrivacy}}</p>`
+    <input type="checkbox" id="setAhead" aria-describedby="aheadHelp aheadStatus" data-destination-key="${esc(ahead.destinationKey)}" ${ahead.enabled === true ? 'checked' : ''} /></label>
+    <p id="aheadHelp" class="muted small">${ahead.destination === 'provider' ? '{{html:aheadProvider}}' : '{{html:aheadDevice}}'} {{html:aheadPrivacy}}</p>
+    <div id="aheadStatus" class="small" role="status">${ahead.enabled ? esc(aheadStatusLabel(ahead.status)) : ''}</div>`
 }
 
 function settingSelector(control) {
@@ -3399,6 +3445,14 @@ function settingSelector(control) {
 async function renderSettingsPanel() {
   const el = $('#panelSettings')
   const request = ++settingsRequest
+  const appearance = `${languageSelector()}
+    <div class="switch"><span id="themeLabel">{{html:theme}}</span><button type="button" class="btn small" data-action="cycle-theme" id="themeBtn" aria-labelledby="themeLabel themeBtn">{{html:theme}}</button></div>`
+  if (!S.boot?.localTools) {
+    el.innerHTML = `<div class="sect">${appearance}<p class="muted small">{{html:hostSettings}}</p></div>
+      <button type="button" class="btn small" data-action="logout">{{html:signOut}}</button>`
+    applyTheme()
+    return
+  }
   const open = $$('.option-group', el).map((group) => group.open)
   const scroll = el.scrollTop
   const active = document.activeElement?.closest?.('#panelSettings [data-action]') ?? $('#setAuthRequired:disabled', el)
@@ -3407,13 +3461,13 @@ async function renderSettingsPanel() {
   let response
   try {
     response = await Promise.all([api('settings'), api('screen'), api('providers'), api('permissions').catch(() => null),
-      api('companion').catch(() => null), S.boot?.localTools ? api('ahead?settings=1').catch(() => null) : null])
+      api('companion').catch(() => null), api('ahead?settings=1').catch(() => null)])
   } catch (err) {
     if (request === settingsRequest && editing) return toast(err.message, true)
     if (request === settingsRequest) el.innerHTML = `<p role="alert">{{html:couldNotLoadSettings}}${esc(err.message)}</p><button class="btn small" data-action="open-panel" data-panel="settings">{{html:reloadSettings}}</button>`
     return
   }
-  if (request !== settingsRequest) return
+  if (request !== settingsRequest || !S.boot?.localTools) return
   const [{ config: c, mcp }, screen, providers, perms, companion, ahead] = response
   S.boot.config = c
   S.companion = companion
@@ -3422,10 +3476,9 @@ async function renderSettingsPanel() {
   const edits = $$('[data-setting-edited]', el)
   el.innerHTML = `
     <div class="sect">
-      ${languageSelector()}
-      <div class="switch"><span id="themeLabel">{{html:theme}}</span><button type="button" class="btn small" data-action="cycle-theme" id="themeBtn" aria-labelledby="themeLabel themeBtn">{{html:theme}}</button></div>
+      ${appearance}
       <div class="field"><label for="setModel">{{html:defaultModel2}}</label>
-        <select id="setModel">${c.models.map((m) => `<option value="${esc(m.id)}" ${m.id === c.defaultModel ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></div>
+        <select id="setModel" ${c.models.length ? '' : 'disabled'}>${c.models.map((m) => `<option value="${esc(m.id)}" ${m.id === c.defaultModel ? 'selected' : ''}>${esc(m.label)}</option>`).join('') || '<option value="">{{html:notConfigured}}</option>'}</select></div>
       <div class="row">
         <button class="btn small" data-action="rerun-wizard">{{html:runSetupAgain}}</button>
         ${c.upstreamConfigured ? '' : '<span class="muted small">{{html:connectAModel}}</span>'}
@@ -3457,11 +3510,11 @@ async function renderSettingsPanel() {
       <summary>{{html:imagesAndDrawing}}</summary>
       <div class="sect">
         <label class="switch"><span>{{html:allowImageInput}}</span><input type="checkbox" id="setImageIn" ${c.media?.imageInput !== false ? 'checked' : ''} /></label>
-        <label class="switch"><span>{{html:allowImageGeneration}}</span><input type="checkbox" id="setImageOut" ${c.media?.imageOutput !== false ? 'checked' : ''} /></label>
+        <label class="switch" ${c.imageModels?.length ? '' : 'hidden'}><span>{{html:allowImageGeneration}}</span><input type="checkbox" id="setImageOut" ${c.media?.imageOutput !== false ? 'checked' : ''} /></label>
         <div class="field"><label for="setImageModel">{{html:imageModel}}</label>
-          <select id="setImageModel">${(c.imageModels ?? [])
+          <select id="setImageModel" ${c.imageModels?.length ? '' : 'disabled'}>${(c.imageModels ?? [])
             .map((m) => `<option value="${esc(m.id)}" ${m.id === c.defaultImageModel ? 'selected' : ''}>${esc(m.label)}${m.note ? ` · ${esc(m.note)}` : ''}</option>`)
-            .join('')}</select></div>
+            .join('') || '<option value="">{{html:addImageModelInSetup}}</option>'}</select></div>
         <div class="field"><label for="setMaxEdge">{{html:maximumImageEdgeBeforeUpload}} <b>${c.media?.maxEdge ?? 1536}</b> px</label>
           <input type="range" id="setMaxEdge" min="768" max="2048" step="128" value="${c.media?.maxEdge ?? 1536}" /></div>
         <p class="muted small">{{html:imageInputRequiresAChatModelWith}}</p>
@@ -3582,7 +3635,6 @@ async function renderSettingsPanel() {
         <div class="kv"><dt>{{html:listeningAddress}}</dt><dd>${c.listener ? `${c.listener.bind === 'all' ? '{{msg:localNetwork}}' : '{{msg:thisMacOnly}}'} · ${esc(c.listener.address)}:${esc(c.listener.port)}` : '{{msg:listenerInformationUnavailable}}'}</dd>
         ${c.listener?.lanUrl ? `<dt>{{html:accessOnTheSameNetwork}}</dt><dd>${esc(c.listener.lanUrl)}</dd>` : ''}
         <dt>{{html:dataFolder2}}</dt><dd style="text-align:left;font:11px var(--mono)">data/</dd></div>
-        <div class="row" style="margin-top:8px"><button class="btn small" data-action="change-passwd">{{html:changeAccessPassword}}</button></div>
       </div>
     </details>
     <details class="option-group">
@@ -3610,7 +3662,8 @@ async function renderSettingsPanel() {
       <div class="sect">
         <h4>{{html:accessControl}}</h4>
         <label class="switch"><span>{{html:requireAPassword}}{{msg:wordSpace}}${c.listener?.bind === 'all' ? '{{msg:availableOnTheLocalNetwork}}' : ''}</span>
-          <input type="checkbox" id="setAuthRequired" ${c.auth?.required ? 'checked' : ''} /></label>
+          <input type="checkbox" id="setAuthRequired" ${c.auth?.required ? 'checked' : ''} ${c.listener?.bind === 'all' || !c.auth?.passwordSet ? 'disabled' : ''} /></label>
+        ${c.listener?.bind === 'all' ? '<p class="muted small">{{html:passwordNeededForLan}}</p>' : !c.auth?.passwordSet ? '<p class="muted small">{{html:setPasswordFirst}}</p>' : ''}
         <div class="row" style="margin-top:6px">
           <button class="btn small" data-action="set-passwd">${c.auth?.passwordSet ? '{{msg:changePassword}}' : '{{msg:setPassword}}'}</button>
           <span class="muted small">${c.auth?.required ? '{{msg:signInRequired}}' : '{{msg:signInOptional}}'}</span>
@@ -3654,6 +3707,7 @@ async function renderSettingsPanel() {
 }
 
 async function saveSettings() {
+  if (!S.boot?.localTools) return
   for (const selector of ['#setAttentionBudget', '#setAttentionGap']) {
     const input = $(selector)
     if (input.validity?.valid === false) input.closest('details').open = true
@@ -3661,7 +3715,7 @@ async function saveSettings() {
   }
   const status = $('#setSaved')
   const edited = $$('#panelSettings [data-setting-edited]').map((input) => [input, input.value, input.checked])
-  const aheadEdit = S.boot?.localTools && edited.find(([input]) => input.id === 'setAhead')
+  const aheadEdit = edited.find(([input]) => input.id === 'setAhead')
   const body = {
     config: {
       upstream: { defaultModel: $('#setModel').value, defaultImageModel: $('#setImageModel').value },
@@ -3726,6 +3780,8 @@ async function saveSettings() {
         await api('ahead', { method: 'PUT', body: { enabled, ...(enabled ? { destinationKey: input.dataset.destinationKey } : {}) } })
         input.defaultChecked = enabled
         if (!enabled) updateAheadReady(false)
+        const saved = enabled ? await api('ahead?settings=1').catch(() => null) : null
+        if (input.isConnected) $('#aheadStatus').textContent = aheadStatusLabel(saved?.status)
       } catch (err) {
         if (err.status === 409) {
           input.checked = input.defaultChecked
@@ -3828,8 +3884,8 @@ async function boot({ keep = false } = {}) {
   applyTheme()
   const sel = $('#modelSelect')
   const wantModel = prefs.model ?? b.config.defaultModel
-  sel.innerHTML = modelOptionsHtml(b.config.models, wantModel)
-  sel.value = wantModel
+  sel.innerHTML = modelOptionsHtml(b.config.models, wantModel) || '<option value="">{{html:notConfigured}}</option>'
+  sel.value = wantModel || ''
   $('#searchSelect').value = prefs.searchMode
   $('#thinkingBtn').setAttribute('aria-pressed', String(prefs.thinking))
   updateWorkspaceBadge()
@@ -3840,6 +3896,7 @@ async function boot({ keep = false } = {}) {
     : S.convs.some((c) => c.id === requested) ? requested : b.main?.id ?? S.convs[0]?.id
   if (target) await selectConv(target)
   await maybeShowReturnBrief()
+  if (S.boot !== b) return
   startPolling()
   if (b.localTools && params.get('notes') === '1') {
     const url = new URL(location.href)
@@ -3854,8 +3911,8 @@ async function boot({ keep = false } = {}) {
     return showCatchUp()
   }
   // On first use, open setup until the user connects an endpoint or skips it.
-  if (b.config.onboarding?.needed && !localStorage.getItem('echo.onboardSkipped')) {
-    await openWizard().catch(() => {})
+  if (b.localTools && b.config.onboarding?.needed && !localStorage.getItem('echo.onboardSkipped')) {
+    await openWizard().catch(err => { if (err.status !== 401) toast('{{msg:setupLoadFailed}}', true) })
   } else if (globalThis.sessionStorage?.getItem('echo.reopenLanguageSettings')) {
     sessionStorage.removeItem('echo.reopenLanguageSettings')
     await openPanel('settings')
@@ -3865,7 +3922,7 @@ async function boot({ keep = false } = {}) {
 
 function startPolling() {
   clearInterval(S.poll)
-  S.poll = setInterval(async () => {
+  const poll = S.poll = setInterval(async () => {
     const capture = S.panel === 'memory' && !document.hidden && !$('#drawer').hidden && $('[data-screen-capture]')
     if (capture && capture.dataset.screenCapture === 'pending') {
       try {
@@ -3875,17 +3932,17 @@ function startPolling() {
     }
     if (!document.hidden && !$('#drawer').hidden && S.panel === 'proactive') await renderProactivePanel({ poll: true })
     if (!document.hidden && !$('#drawer').hidden && S.panel === 'workspace') await refreshRuns()
-    if (S.stream || S.selecting || S.preparing || $('.edit-box') || document.hidden) return
+    if (S.poll !== poll || S.stream || S.selecting || S.preparing || $('.edit-box') || document.hidden) return
     const conversationId = S.current
     try {
       const b = await api('bootstrap')
-      if (S.stream || S.selecting || S.preparing || $('.edit-box') || S.current !== conversationId) return
+      if (S.poll !== poll || S.stream || S.selecting || S.preparing || $('.edit-box') || S.current !== conversationId) return
       const before = S.convs.find((c) => c.id === S.current)?.messageCount ?? 0
       const cur = b.conversations.find((c) => c.id === S.current)
       let conv
       if (cur && cur.messageCount > before) {
         conv = await api(`conversations/${conversationId}`)
-        if (S.stream || S.selecting || S.preparing || $('.edit-box') || S.current !== conversationId) return
+        if (S.poll !== poll || S.stream || S.selecting || S.preparing || $('.edit-box') || S.current !== conversationId) return
       }
       if (supportedLanguage(b.config?.language) && b.config.language !== UI_LANGUAGE && !transientWork() && !unsavedInputs()) {
         navigateLanguage(b.config.language)
@@ -4498,18 +4555,13 @@ async function handleAction(e) {
     toast(`${r.engine} · ${r.ms}ms · ${r.results.length} {{msg:items}}`)
     return
   }
-  if (act === 'set-passwd') {
-    const next = prompt('{{msg:setAnAccessPasswordAtLeast6}}')
-    if (!next) return
-    await api('password', { method: 'POST', body: { next } })
-    toast('{{msg:passwordSavedItWillBeRequiredWhen}}')
-    return renderSettingsPanel()
-  }
-  if (act === 'change-passwd') {
-    const next = prompt('{{msg:newPasswordAtLeast6CharactersChange}}')
-    if (!next) return
-    await api('password', { method: 'POST', body: { next } })
-    return toast('{{msg:passwordUpdated}}')
+  if (act === 'set-passwd' && S.boot?.localTools) {
+    const auth = S.boot.config.auth
+    $('#passwordTitle').textContent = auth.passwordSet ? '{{msg:changePassword}}' : '{{msg:setPassword}}'
+    $('#currentPasswordField').hidden = $('#currentPassword').disabled = !auth.required || !auth.passwordSet
+    $('#passwordError').hidden = true
+    $('#passwordDialog').showModal()
+    return
   }
   if (act === 'logout') {
     await api('logout', { method: 'POST', body: {} })
@@ -4518,6 +4570,37 @@ async function handleAction(e) {
   }
 }
 
+$('#passwordCancel').addEventListener('click', () => $('#passwordDialog').close())
+$('#passwordDialog').addEventListener('cancel', event => {
+  if ($('#passwordSave').disabled) event.preventDefault()
+})
+$('#passwordDialog').addEventListener('close', () => $('#passwordForm').reset())
+$('#passwordForm').addEventListener('submit', async event => {
+  event.preventDefault()
+  const dialog = $('#passwordDialog')
+  const save = $('#passwordSave')
+  if (!dialog.open || save.disabled || !S.boot?.localTools) return
+  const error = $('#passwordError')
+  const current = $('#currentPassword')
+  const body = { next: $('#newPassword').value }
+  if (!current.disabled) body.current = current.value
+  error.hidden = true
+  save.disabled = $('#passwordCancel').disabled = true
+  try {
+    await api('password', { method: 'POST', body })
+  } catch (err) {
+    if (!dialog.open) return
+    error.textContent = err.status ? err.message : '{{msg:startUnavailable}}'
+    error.hidden = false
+    if (err.status === 401) current.select()
+    return
+  } finally { save.disabled = $('#passwordCancel').disabled = false }
+  if (!dialog.open) return
+  dialog.close()
+  toast(current.disabled ? '{{msg:passwordSavedItWillBeRequiredWhen}}' : '{{msg:passwordUpdated}}')
+  await renderSettingsPanel()
+})
+
 document.addEventListener('change', async (e) => {
   if (e.target.matches?.('[data-language]')) return changeLanguage(e.target)
   if (e.target.closest?.('#researchSettingsForm')) e.target.closest('#researchSettingsForm').dataset.dirty = 'true'
@@ -4525,7 +4608,7 @@ document.addEventListener('change', async (e) => {
     await uploadGoalDocuments(e.target).catch((err) => toast(err.message, true))
     return
   }
-  if (e.target.id !== 'setAuthRequired') return
+  if (e.target.id !== 'setAuthRequired' || !S.boot?.localTools) return
   const input = e.target
   const required = input.checked
   let saved = false
@@ -4647,7 +4730,7 @@ $('#scrim').addEventListener('click', () => {
   else if (!matchMedia('(min-width: 861px)').matches && $('#app').dataset.sidebar === 'open') toggleSidebar()
 })
 document.addEventListener('keydown', (e) => {
-  if ($('#catchUp').open || $('#localNotes').open) return
+  if (!$('#gate').hidden || $('#passwordDialog').open || $('#catchUp').open || $('#localNotes').open) return
   if (e.key === 'Escape' && openMenus().length) {
     if (!nativeMenus) closeMenus()
     return
@@ -4715,15 +4798,5 @@ addEventListener('resize', () => {
 })
 
 /* --------------------------------- start ----------------------------------- */
-;(async () => {
-  applyTheme()
-  try {
-    await boot()
-  } catch (err) {
-    if (err.status !== 401) {
-      showGate('again')
-      $('#gateError').textContent = err.message
-      $('#gateError').hidden = false
-    }
-  }
-})()
+applyTheme()
+startApp()

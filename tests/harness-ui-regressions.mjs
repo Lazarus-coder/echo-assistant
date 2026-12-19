@@ -48,7 +48,7 @@ test('settings refresh preserves open groups, pending changes and focus after an
     return selector === '[data-setting-edited]' ? draft : null
   }
   h.document.activeElement = h.document.body
-  h.run(`S.boot = {}; api = async route => route === 'settings' ? {
+  h.run(`S.boot = {localTools:true}; api = async route => route === 'settings' ? {
     config: { models: [], generation: {}, search: {}, dream: {}, memory: {}, proactive: { quietHours: {} }, auth: { required: true } }, mcp: []
   } : route === 'providers' ? { profiles: {} } : null`)
   await h.run('renderSettingsPanel()')

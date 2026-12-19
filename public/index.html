@@ -23,7 +23,7 @@
         <p id="gateHint" class="gate-hint">{{html:enterYourPassword}}</p>
         <input id="gateInput" type="password" inputmode="text" aria-labelledby="gateHint" placeholder="{{html:password}}" minlength="6" required />
         <button type="submit" class="btn primary block" id="gateSubmit">{{html:signIn}}</button>
-        <p id="gateError" class="gate-error" hidden></p>
+        <p id="gateError" class="gate-error" role="alert" hidden></p>
       </form>
     </div>
 
@@ -150,6 +150,24 @@
         </div>
       </main>
 
+      <dialog id="passwordDialog" aria-labelledby="passwordTitle">
+        <form id="passwordForm">
+          <h2 id="passwordTitle">{{html:setPassword}}</h2>
+          <div class="field" id="currentPasswordField">
+            <label for="currentPassword">{{html:currentPassword}}</label>
+            <input id="currentPassword" type="password" autocomplete="current-password" required />
+          </div>
+          <div class="field">
+            <label for="newPassword">{{html:newPassword}}</label>
+            <input id="newPassword" type="password" autocomplete="new-password" minlength="6" placeholder="{{html:atLeast6Characters}}" required />
+          </div>
+          <p id="passwordError" role="alert" class="gate-error" hidden></p>
+          <div class="row">
+            <button type="button" class="btn right" id="passwordCancel">{{html:cancel}}</button>
+            <button type="submit" class="btn primary" id="passwordSave">{{html:save}}</button>
+          </div>
+        </form>
+      </dialog>
       <dialog id="localNotes" aria-labelledby="notesTitle">
         <form method="dialog" class="row">
           <h2 id="notesTitle">{{html:localNotes}}</h2>
