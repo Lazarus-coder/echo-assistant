@@ -132,6 +132,31 @@ test('device status never launches a probe, and an unavailable Apple model backs
   }
 })
 
+test('device requests keep Chinese project labels and ask for separate checklist steps', async t => {
+  t.mock.method(os, 'platform', () => 'darwin')
+  t.mock.method(os, 'arch', () => 'arm64')
+  t.mock.method(os, 'release', () => '25.0.0')
+  t.mock.method(fsSync, 'accessSync', () => {})
+  const prompts = []
+  t.mock.method(childProcess, 'execFile', (_file, _args, _options, done) => {
+    const stdin = new PassThrough()
+    stdin.on('data', data => prompts.push(JSON.parse(data).prompt))
+    stdin.on('finish', () => done(null, '{"kind":"skip","text":""}'))
+    return { stdin }
+  })
+  const local = await saveConfig({ upstream: { baseUrl: '', baseUrlEnv: 'ECHO_TEST_NO_URL', defaultModel: '', utilityModel: '' } })
+  try {
+    for (const project of ['发邮件询问周五是否提供素食午餐。', 'Test the projector before the workshop.']) {
+      await generatePreparation({ project }, noteDestination(local), new AbortController().signal)
+    }
+    assert.match(prompts[0], /项目：发邮件.*\n.*简体中文/u)
+    assert.doesNotMatch(prompts[0], /Project:|Style:/)
+    assert.match(prompts[1], /numbered checklist.*one per line/)
+  } finally {
+    await saveConfig({ upstream: cfg.upstream })
+  }
+})
+
 test('consent, exact memory and corroboration must survive generation and later reveal', async t => {
   const facts = await fs.readFile(P.memoryObs, 'utf8')
   const changed = () => fs.writeFile(P.memoryObs, facts.replace('$1.00', '$100'))
