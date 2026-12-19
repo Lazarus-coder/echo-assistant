@@ -59,6 +59,8 @@ New profiles listen on the Mac's loopback interface. To share Echo on your netwo
 
 ## Tests
 
+The [offline workflow](../.github/workflows/ci.yml) runs the regression chain, isolated installer checks and offline evaluator on macOS with Node.js 22, 24 and 26. It covers pull requests and pushes to main. Use a [supported Node.js LTS release](https://nodejs.org/en/about/previous-releases) locally. [Dependabot](../.github/dependabot.yml) checks npm and GitHub Actions weekly. Review the lockfile changes and test results before merging updates. No automatic merge or publication is configured.
+
 Run checks appropriate to the change after reading the isolation notes below. Regression suites use temporary fixtures and mock model/search responses rather than live paid services.
 
 | Command | Coverage |

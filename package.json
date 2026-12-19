@@ -24,7 +24,7 @@
     "url": "https://github.com/Lazarus-coder/echo-assistant.git"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.32.1",
-    "pdfjs-dist": "6.4.299"
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "pdfjs-dist": "6.5.438"
   }
 }

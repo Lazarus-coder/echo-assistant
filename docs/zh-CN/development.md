@@ -32,6 +32,8 @@ ECHO_BIND=local ECHO_LANGUAGE=zh-CN npm start
 
 ## 测试与打包
 
+[离线工作流](../../.github/workflows/ci.yml) 在拉取请求和推送到 main 时，使用 macOS 和 Node.js 22、24、26 分别运行回归、隔离安装器测试与离线自测。本机建议使用[受支持的 LTS 版本](https://nodejs.org/en/about/previous-releases)。[Dependabot](../../.github/dependabot.yml) 每周检查 npm 和 GitHub Actions 的更新。合并前核对锁文件和测试结果。仓库未配置自动合并或发布。
+
 - `npm run test:regressions` 运行完整回归链。可用 `npm run test:harness`、`npm run test:relationships` 或 `npm run test:proactive` 单独检查工作区、交流偏好或主动提醒。
 - `npm run selftest` 在临时资料中离线验证，并写入未跟踪的 `tests/last-report.json`。`npm run selftest:live` 会使用当前资料的凭据调用外部服务。
 - 手工启动测试服务时，显式设置 `ECHO_CONFIG` 与 `ECHO_DATA_DIR` 指向临时位置，避免维护任务影响日常资料。
