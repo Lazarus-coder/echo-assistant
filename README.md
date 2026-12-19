@@ -27,6 +27,7 @@ The alpha.10 installer supports creating goals in chat, previewing reminders, pl
 
 | When you want to… | Echo helps you… |
 |---|---|
+| **Have a draft waiting without leaving a note** | In a source build, enable [**Prepare ahead**](docs/permissions.md#prepare-ahead). If Echo remembers you need to confirm workshop catering and sees you working on it again, a message can be waiting in **Catch up**. Review, copy or dismiss it. |
 | **Hear when something changes** | In a source build, open **Goals → Watch a topic**. Search for “Design Week workshop registration” and add “Only flag weekend spots under $40. Tell me how to book.” Echo checks public sources while your Mac is awake and prepares a [sourced update](docs/permissions.md#8-background-research) when it finds a match. |
 | **Save a thought in any app** | In a source build, press **⌥⌘E** with Echo’s menu bar app running. Type a note and press **⌘Return**. Open **+ → Notes on this Mac** to add one to a chat draft. Saving works without a model. |
 | **Have a draft waiting in Mail** | Write “Ask Maya if Friday’s review can move to Monday morning.” In Quick Note choose **Mail** and turn on **Prepare for me**. Echo uses [one model request](docs/permissions.md#prepare-for-me) to prepare a draft. Review and copy it when you return. Nothing is sent to Maya. |

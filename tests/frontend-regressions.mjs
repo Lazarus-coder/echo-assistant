@@ -269,6 +269,64 @@ test('reopening settings removes the stale form before fetching and ignores an e
   assert.match(el.innerHTML, /重新读取设置/)
 })
 
+test('Prepare ahead reads metadata only on the host and explains each model destination', async () => {
+  for (const language of ['en', 'zh-CN']) {
+    const h = harness(language)
+    const reads = []
+    const config = { models: [], generation: {}, search: {}, dream: {}, memory: {}, proactive: { quietHours: {} } }
+    let destination = 'provider'
+    h.context.load = async route => {
+      reads.push(route)
+      if (route === 'settings') return { config, mcp: [] }
+      if (route === 'providers') return { profiles: {} }
+      if (route === 'ahead?settings=1') return { enabled: false, destination, destinationKey: 'key-1' }
+    }
+    const panel = h.get('#panelSettings')
+    await h.run('S.boot = {localTools:false}; api = load; renderSettingsPanel()')
+    assert.doesNotMatch(panel.innerHTML, /setAhead/)
+    assert.ok(!reads.some(route => route.startsWith('ahead')))
+    await h.run('S.boot.localTools = true; renderSettingsPanel()')
+    assert.match(panel.innerHTML, language === 'en' ? /automatically sends a project memory/ : /自动将一条项目记忆/)
+    assert.match(panel.innerHTML, language === 'en' ? /stay on this Mac/ : /仅留在这台 Mac 上/)
+    assert.doesNotMatch(panel.innerHTML, /id="setAhead"[^>]*checked/)
+    destination = 'device'
+    await h.run('renderSettingsPanel()')
+    assert.match(panel.innerHTML, language === 'en' ? /on this Mac using a project memory/ : /自动在这台 Mac 上/)
+    assert.deepEqual(reads.filter(route => route.startsWith('ahead')), ['ahead?settings=1', 'ahead?settings=1'])
+  }
+})
+
+test('Prepare ahead saves only explicit changes and binds enablement to the displayed destination', async () => {
+  const h = harness('en')
+  const input = h.get('#setAhead'), calls = []
+  Object.assign(input, { id: 'setAhead', checked: true, defaultChecked: false })
+  input.dataset.destinationKey = 'model-1'
+  let conflict = false
+  h.context.write = async (route, options) => {
+    if (route === 'settings') assert.ok(!JSON.stringify(options.body).includes('ahead'))
+    else calls.push([route, options.method, JSON.parse(JSON.stringify(options.body))])
+    if (conflict) throw Object.assign(new Error('changed'), { status: 409 })
+    return {}
+  }
+  h.run('S.boot = {localTools:true,config:{}}; api = write; boot = async () => {}; toast = () => {}')
+  await h.run('saveSettings()')
+  h.collections.set('#panelSettings [data-setting-edited]', [input])
+  await h.run('S.boot.localTools = false; saveSettings()')
+  assert.deepEqual(calls, [])
+  await h.run('S.boot.localTools = true; boot = () => { throw Error("Save must not reopen setup") }; saveSettings()')
+  await h.run('saveSettings()')
+  input.checked = false
+  await h.run('saveSettings()')
+  assert.deepEqual(calls, [
+    ['ahead', 'PUT', { enabled: true, destinationKey: 'model-1' }],
+    ['ahead', 'PUT', { enabled: false }],
+  ])
+  conflict = input.checked = true
+  await h.run('saveSettings()')
+  assert.match(h.get('#setSaved').textContent, /Reopen Settings/)
+  assert.ok(!input.checked && input.disabled)
+})
+
 test('timing status explains local rules separately from model content and honors higher-priority gates', () => {
   const h = harness()
   const timing = { style: 'quiet', reason: 'repeated_wrong_time', wrongTimeDays: 2, nextEligibleAt: '2026-11-20T12:00:00Z' }

@@ -13,6 +13,7 @@ let profileData = URL(fileURLWithPath: env["ECHO_DATA_DIR"].flatMap { $0.isEmpty
 let port = env["ECHO_PORT"] ?? "8787"
 let base = URL(string: "http://127.0.0.1:\(port)")!
 let notesURL = base.appending(queryItems: [URLQueryItem(name: "notes", value: "1")])
+let catchupURL = base.appending(queryItems: [URLQueryItem(name: "catchup", value: "1")])
 let serviceLabel = env["ECHO_SERVICE"] ?? "com.echo.chat"
 
 func localToken() -> String {
@@ -36,6 +37,7 @@ func temporaryCaptureFile() throws -> URL {
 
 struct Summary {
     var ok = false
+    var aheadReady = false
     var reminderRevision: Int?
     var unread = 0
     var proactiveToday = 0
@@ -63,6 +65,7 @@ struct Summary {
     init(_ j: [String: Any]?) {
         guard let j, j["ok"] as? Bool == true else { return }
         ok = true
+        aheadReady = j["aheadReady"] as? Bool ?? false
         reminderRevision = j["reminderRevision"] as? Int
         unread = j["unread"] as? Int ?? 0
         proactiveToday = j["proactiveToday"] as? Int ?? 0
@@ -481,7 +484,7 @@ final class QuickNotePanel: NSPanel, NSTextViewDelegate {
     }
 }
 
-func glyph(unread: Int) -> NSImage {
+func glyph(unread: Int, aheadReady: Bool = false) -> NSImage {
     let size = NSSize(width: 21, height: 18)
     let img = NSImage(size: size)
     img.lockFocus()
@@ -496,16 +499,12 @@ func glyph(unread: Int) -> NSImage {
         p.lineCapStyle = .round
         p.stroke()
     }
-    img.unlockFocus()
-    if unread > 0 {
-        img.lockFocus()
-        NSColor.systemRed.setFill()
+    if unread > 0 || aheadReady {
+        (unread > 0 ? NSColor.systemRed : NSColor.black).setFill()
         NSBezierPath(ovalIn: NSRect(x: 15.0, y: 12.0, width: 5.0, height: 5.0)).fill()
-        img.unlockFocus()
-        img.isTemplate = false
-    } else {
-        img.isTemplate = true
     }
+    img.unlockFocus()
+    img.isTemplate = unread == 0
     return img
 }
 
@@ -699,10 +698,11 @@ final class Controller: NSObject, NSApplicationDelegate {
             self.applyProfileLanguage(json)
             if self.summary.ok { self.returnNotes.refresh(force: !prev.ok || prev.reminderRevision != self.summary.reminderRevision) }
             else { self.returnNotes.stop() }
-            self.item.button?.image = glyph(unread: self.summary.unread)
+            self.item.button?.image = glyph(unread: self.summary.unread, aheadReady: self.summary.aheadReady)
             self.item.button?.toolTip = self.summary.ok
                 ? menuText("Echo is running · %@ unread · %@ check-ins today", self.summary.unread, self.summary.proactiveToday)
                 : menuText("Echo is offline. Open the menu to restart the service.")
+            if self.summary.aheadReady { self.item.button?.toolTip?.append("\n" + menuText("Prepared for you")) }
             if self.summary.unread > prev.unread, self.summary.ok {
                 print(menuText("[menubar] Unread messages: %@", self.summary.unread))
             }
@@ -775,6 +775,11 @@ final class Controller: NSObject, NSApplicationDelegate {
                          action: nil, keyEquivalent: "").isEnabled = false
         }
         menu.addItem(mk(menuText("Open Echo"), #selector(openEcho), key: "o"))
+        if s.aheadReady {
+            let prepared = mk(menuText("Prepared for you"), #selector(openCatchup))
+            prepared.image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: nil)
+            menu.addItem(prepared)
+        }
         let note = mk(menuText("Quick Note"), #selector(quickNote), key: noteHotKey == nil ? "" : "e")
         note.keyEquivalentModifierMask = [.command, .option]
         menu.addItem(note)
@@ -821,6 +826,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     @objc func openEcho() { NSWorkspace.shared.open(base) }
+    @objc func openCatchup() { NSWorkspace.shared.open(catchupURL) }
     @objc func openNotes() { NSWorkspace.shared.open(notesURL) }
 
     @objc func grantPermission() {
@@ -992,6 +998,7 @@ private let menuChinese = [
     "Pending bubbles: %@": "有 %@ 个气泡在等你",
     "Memories nearing expiry: %@": "记忆：%@ 条接近淡出阈值",
     "Open Echo": "打开 Echo",
+    "Prepared for you": "为你准备好了",
     "Check for a timely suggestion": "让它主动说一句",
     "Run Dream memory review": "立即 Dream 提炼",
     "Pause proactive assistance": "暂停主动服务",

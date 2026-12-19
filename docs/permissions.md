@@ -21,6 +21,18 @@ A profile that names a custom key variable uses that variable exclusively. The w
 | image generation (`image_gen`) | a model id that generates images; leave it empty to disable the tool |
 | hosted search (`gateway` provider) | an endpoint that implements the Responses API with `web_search` (for example, Alibaba Cloud Model Studio) |
 
+### Prepare ahead
+
+In a source build, open **Settings → Reminders → Prepare ahead** on the host Mac. The switch starts off. Keep proactive reminders, long-term memory and memory in prompts enabled. Echo checks for unfinished work in the background. You can leave Quick Note and Goals untouched.
+
+For example, Echo remembers you need to confirm vegetarian lunches for Friday’s workshop. Two different summaries of your work on the workshop, two to thirty minutes apart, can be enough for Echo to draft the question for the organizers. This path uses existing screen awareness only if you enabled it. A matching recent user message and fresh activity can also qualify. With the screen off, Echo can use matching user messages on two different days. Other conversations beyond the main one require the existing chat discovery permission.
+
+Echo matches these signals locally. The preparation request includes one project memory and, when available, your tone and support preferences. It excludes the matching conversation and screen history. Separate features such as screen analysis still follow their own model settings. Echo uses the configured utility or default model, which may be remote. With no provider configured, it tries Apple’s on-device model on a compatible Apple silicon Mac with Apple Intelligence available. Changing the model or endpoint requires enabling the feature for that destination. Already submitted requests cannot be recalled.
+
+When a draft or checklist is ready, choose **Prepared for you** in the Mac menu or **Catch up** in Echo. Expand the item to review it. **Copy** puts the text on your clipboard. **Dismiss** removes it. Echo never sends the message, books anything or runs a tool for this feature.
+
+Echo checks quiet hours, focus and recent activity before preparing anything. It makes at most three attempts per rolling day and holds one result on the host for up to 24 hours. A result can disappear sooner if the supporting evidence expires or the project changes. A successful match has a seven-day cooldown. Turning the feature off clears the draft. A memory wipe also clears its permission and attempt history. Inferred results stay out of chat, saved notes and exported backups.
+
 ### Quick Note in source builds
 
 Press **⌥⌘E** or choose **Quick Note** in the menu bar. If another app owns the shortcut, use the menu. **⌘Return** saves to the running Echo service on this Mac. **Escape** hides the window and keeps unsaved text until EchoBar quits. Echo registers only this shortcut. It does not monitor other keystrokes or read the clipboard in the background.

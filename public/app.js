@@ -670,13 +670,34 @@ function briefCardHtml(brief) {
     <button class="btn small" data-action="catch-up" aria-haspopup="dialog">{{html:catchUp}}</button>`
 }
 
-function catchUpHtml(brief) {
+function updateAheadReady(ready) {
+  $('#aheadReady').hidden = !S.boot?.localTools || ready !== true
+}
+
+function aheadResultHtml(item) {
+  if (!item?.id || !item.text || !['draft', 'checklist'].includes(item.kind)) return ''
+  const kind = item.kind === 'draft' ? '{{html:noteDraft}}' : '{{html:noteChecklist}}'
+  const reason = item.reason === 'recurring' ? '{{html:aheadRecurring}}' : '{{html:aheadActivity}}'
+  return `<details class="fold ahead-result">
+    <summary id="aheadTitle"><span>${kind} · <bdi>${esc(item.project)}</bdi><small class="muted">${reason}</small></span></summary>
+    <div class="fold-body">
+      <p class="ahead-text" dir="auto">${esc(item.text)}</p>
+      <div class="row">
+        <button type="button" class="btn small" data-action="copy-ahead" aria-describedby="aheadTitle">{{html:copy}}</button>
+        <span class="small muted" role="status"></span>
+        <button type="button" class="btn small ghost right" data-action="dismiss-ahead" data-id="${esc(item.id)}" aria-describedby="aheadTitle">{{html:aheadDismiss}}</button>
+      </div>
+    </div>
+  </details>`
+}
+
+function catchUpHtml(brief, result = '') {
   const { due, drafts, failed, proactive, facts, loops } = Object.fromEntries(brief.items.map((item) => [item.kind, item]))
   const goals = new Map()
   for (const goal of due?.goals ?? []) goals.set(goal.id, { goal })
   for (const draft of drafts?.drafts ?? []) goals.set(draft.commitmentId, { ...goals.get(draft.commitmentId), draft })
   for (const failure of failed?.goals ?? []) goals.set(failure.id, { ...goals.get(failure.id), failure })
-  const rows = []
+  const rows = result ? [result] : []
   for (const [id, { goal, draft, failure }] of goals) {
     const labels = []
     if (goal) labels.push(`${dueLabel(goal)} · ${esc(goal.deadline)}`)
@@ -703,12 +724,54 @@ async function showCatchUp() {
   $('#catchUpBody').replaceChildren(body)
   if (!dialog.open) dialog.showModal()
   dialog.scrollTop = 0
+  const since = new Date(Date.now() - 24 * 3600000).toISOString()
+  const local = S.boot?.localTools
+  // Only this manual view reads the item. The automatic return brief never contains it.
+  const [brief, ahead] = await Promise.all([
+    api(`brief?since=${encodeURIComponent(since)}`).catch(() => null),
+    local ? api('ahead').catch(() => null) : null,
+  ])
+  if (!dialog.open || !body.isConnected) return
+  const host = local && S.boot?.localTools
+  const result = host && ahead ? aheadResultHtml(ahead.item) : ''
+  if (host && ahead) updateAheadReady(Boolean(result))
+  const error = !brief ? '{{html:catchUpFailed}}' : host && !ahead ? '{{html:aheadLoadFailed}}' : ''
+  const retry = error ? `<p>${error}</p><button class="btn small" data-action="catch-up">{{html:refresh}}</button>` : ''
+  body.innerHTML = brief ? catchUpHtml(brief, result + retry) : result + retry
+}
+
+async function copyPreparedText(btn, selector) {
+  const result = btn.closest('details')
+  const status = $('[role="status"]', result)
   try {
-    const since = new Date(Date.now() - 24 * 3600000).toISOString()
-    const brief = await api(`brief?since=${encodeURIComponent(since)}`)
-    if (dialog.open) body.innerHTML = catchUpHtml(brief)
+    await navigator.clipboard.writeText($(selector, result).textContent)
+    status.textContent = '{{msg:copied}}'
+  } catch { status.textContent = '{{msg:copyFailedSelectTheTextAndCopy}}' }
+}
+
+async function dismissAhead(btn) {
+  const dialog = $('#catchUp')
+  const current = () => dialog.open && btn.isConnected && S.boot?.localTools
+  if (!current() || btn.disabled) return
+  const result = btn.closest('.ahead-result')
+  const focused = document.activeElement === btn
+  btn.disabled = true
+  try {
+    await api(`ahead/${encodeURIComponent(btn.dataset.id)}`, { method: 'DELETE' })
   } catch {
-    body.innerHTML = '<p>{{html:catchUpFailed}}</p><button class="btn small" data-action="catch-up">{{html:refresh}}</button>'
+    if (!current()) return
+    btn.disabled = false
+    $('[role="status"]', result).textContent = '{{msg:aheadDismissFailed}}'
+    if (focused && [dialog, document.body].includes(document.activeElement)) btn.focus()
+    return
+  }
+  if (!current()) return
+  const body = result.parentElement
+  result.remove()
+  updateAheadReady(false)
+  if (!body.childElementCount) body.innerHTML = catchUpHtml({ items: [] })
+  if (focused && [btn, dialog, document.body].includes(document.activeElement)) {
+    $('#catchUp [autofocus]').focus()
   }
 }
 $('#catchUp').addEventListener('close', () => {
@@ -3317,6 +3380,16 @@ function renderProactiveOverview(p, dream, agency) {
 
 let settingsRequest = 0
 
+function aheadSettingsHtml(ahead) {
+  if (!S.boot?.localTools) return ''
+  if (!ahead?.destinationKey || !['provider', 'device'].includes(ahead.destination)) {
+    return '<p class="muted small">{{html:aheadSettingsFailed}}</p>'
+  }
+  return `<label class="switch"><span>{{html:prepareAhead}}</span>
+    <input type="checkbox" id="setAhead" aria-describedby="aheadHelp" data-destination-key="${esc(ahead.destinationKey)}" ${ahead.enabled === true ? 'checked' : ''} /></label>
+    <p id="aheadHelp" class="muted small">${ahead.destination === 'provider' ? '{{html:aheadProvider}}' : '{{html:aheadDevice}}'} {{html:aheadPrivacy}}</p>`
+}
+
 function settingSelector(control) {
   if (control.id) return '#' + control.id
   const attr = ['data-action', 'data-order', 'data-pcfg', 'data-pkey', 'data-cscenario'].find((name) => control.hasAttribute(name))
@@ -3333,14 +3406,15 @@ async function renderSettingsPanel() {
   if (!editing) el.innerHTML = '<p class="muted small" role="status">{{html:loadingSettings}}</p>'
   let response
   try {
-    response = await Promise.all([api('settings'), api('screen'), api('providers'), api('permissions').catch(() => null), api('companion').catch(() => null)])
+    response = await Promise.all([api('settings'), api('screen'), api('providers'), api('permissions').catch(() => null),
+      api('companion').catch(() => null), S.boot?.localTools ? api('ahead?settings=1').catch(() => null) : null])
   } catch (err) {
     if (request === settingsRequest && editing) return toast(err.message, true)
     if (request === settingsRequest) el.innerHTML = `<p role="alert">{{html:couldNotLoadSettings}}${esc(err.message)}</p><button class="btn small" data-action="open-panel" data-panel="settings">{{html:reloadSettings}}</button>`
     return
   }
   if (request !== settingsRequest) return
-  const [{ config: c, mcp }, screen, providers, perms, companion] = response
+  const [{ config: c, mcp }, screen, providers, perms, companion, ahead] = response
   S.boot.config = c
   S.companion = companion
   S.screen = screen
@@ -3411,6 +3485,7 @@ async function renderSettingsPanel() {
     <details class="option-group">
       <summary>{{html:reminderSettings}}</summary>
       <div class="sect">
+        ${aheadSettingsHtml(ahead)}
         <div class="field"><label for="setBudget">{{html:maximumProactiveMessagesPerDay}} <b>${c.proactive.dailyBudget}</b></label>
           <input type="range" id="setBudget" min="0" max="12" step="1" value="${c.proactive.dailyBudget}" /></div>
         <div class="field"><label for="setMinGap">{{html:minimumIntervalInMinutes}}<b>${c.proactive.minGapMinutes}</b></label>
@@ -3565,6 +3640,10 @@ async function renderSettingsPanel() {
     const selector = settingSelector(old)
     const input = selector && $(selector, el)
     if (!input) continue
+    if (old.id === 'setAhead' && old.checked && old.dataset.destinationKey !== input.dataset.destinationKey) {
+      toast('{{msg:aheadDestinationChanged}}', true)
+      continue
+    }
     if (input.type === 'checkbox') input.checked = old.checked
     else input.value = old.value
     input.dispatchEvent(new Event('input', { bubbles: true }))
@@ -3582,6 +3661,7 @@ async function saveSettings() {
   }
   const status = $('#setSaved')
   const edited = $$('#panelSettings [data-setting-edited]').map((input) => [input, input.value, input.checked])
+  const aheadEdit = S.boot?.localTools && edited.find(([input]) => input.id === 'setAhead')
   const body = {
     config: {
       upstream: { defaultModel: $('#setModel').value, defaultImageModel: $('#setImageModel').value },
@@ -3635,18 +3715,43 @@ async function saveSettings() {
   $$('#panelSettings [data-pkey]').forEach((i) => {
     if (i.value.trim()) env[i.dataset.pkey] = i.value.trim()
   })
-  await api('settings', { method: 'PATCH', body: { ...body, env } })
+  const writeConfig = !aheadEdit || edited.length > 1
+  if (writeConfig) await api('settings', { method: 'PATCH', body: { ...body, env } })
+  let aheadError
+  if (aheadEdit) {
+    if (!S.boot?.localTools) return
+    const [input, , enabled] = aheadEdit
+    if (enabled !== input.defaultChecked) {
+      try {
+        await api('ahead', { method: 'PUT', body: { enabled, ...(enabled ? { destinationKey: input.dataset.destinationKey } : {}) } })
+        input.defaultChecked = enabled
+        if (!enabled) updateAheadReady(false)
+      } catch (err) {
+        if (err.status === 409) {
+          input.checked = input.defaultChecked
+          input.disabled = true
+          delete input.dataset.settingEdited
+        }
+        aheadError = err.status === 409 ? '{{msg:aheadDestinationChanged}}' : '{{msg:aheadSaveFailed}}'
+      }
+    }
+  }
   for (const [input, value, checked] of edited) {
+    if (aheadError && input.id === 'setAhead') continue
     if (input.value !== value || input.checked !== checked) continue
     delete input.dataset.settingEdited
     if (input.type === 'password') input.value = ''
+  }
+  if (aheadError) {
+    status.textContent = aheadError
+    return
   }
   if (!$('[data-setting-edited]', $('#panelSettings'))) {
     status.textContent = '{{msg:savedAndApplied}}'
     for (const section of $$('#panelSettings [data-language-dirty]')) delete section.dataset.languageDirty
   }
   toast('{{msg:settingsSaved}}')
-  await boot({ keep: true })
+  if (writeConfig) await boot({ keep: true })
 }
 
 /* ------------------------------- conversations ------------------------------ */
@@ -3715,6 +3820,7 @@ async function boot({ keep = false } = {}) {
     return
   }
   S.boot = b
+  updateAheadReady(b.aheadReady)
   S.convs = b.conversations
   $('#gate').hidden = true
   $('#app').hidden = false
@@ -3740,6 +3846,12 @@ async function boot({ keep = false } = {}) {
     url.searchParams.delete('notes')
     history.replaceState(null, '', url)
     return showNotes()
+  }
+  if (b.localTools && params.get('catchup') === '1') {
+    const url = new URL(location.href)
+    url.searchParams.delete('catchup')
+    history.replaceState(null, '', url)
+    return showCatchUp()
   }
   // On first use, open setup until the user connects an endpoint or skips it.
   if (b.config.onboarding?.needed && !localStorage.getItem('echo.onboardSkipped')) {
@@ -3780,6 +3892,7 @@ function startPolling() {
         return
       }
       S.boot = b
+      updateAheadReady(b.aheadReady)
       updateWorkspaceBadge()
       updateComposer()
       S.convs = b.conversations
@@ -3873,6 +3986,11 @@ async function handleAction(e) {
   const id = btn.dataset.id
 
   if (act === 'catch-up') return showCatchUp()
+  if (act === 'copy-ahead') {
+    if (!S.boot?.localTools || !$('#catchUp').open || !btn.isConnected) return
+    return copyPreparedText(btn, '.ahead-text')
+  }
+  if (act === 'dismiss-ahead') return dismissAhead(btn)
   if ($('#catchUp').open) $('#catchUp').close()
   if (act === 'relationship-retry') return loadRelationships()
   if (act === 'relationship-new') return showRelationshipEditor()
@@ -4110,13 +4228,7 @@ async function handleAction(e) {
   if (act === 'refresh-note-preparation') return refreshNotePreparation(btn)
   if (act === 'copy-note-preparation') {
     if (!S.boot?.localTools || !$('#localNotes').open || !btn.isConnected) return
-    const result = btn.closest('.note-prepared')
-    const status = $('[role="status"]', result)
-    try {
-      await navigator.clipboard.writeText($('.note-prepared-text', result).textContent)
-      status.textContent = '{{msg:copied}}'
-    } catch { status.textContent = '{{msg:copyFailedSelectTheTextAndCopy}}' }
-    return
+    return copyPreparedText(btn, '.note-prepared-text')
   }
   if (act === 'delete-note') {
     if (btn.disabled || !S.boot?.localTools || !confirm('{{msg:deleteNoteConfirm}}')) return
@@ -4369,7 +4481,12 @@ async function handleAction(e) {
     if (out) out.textContent = r.granted ? '{{msg:screenRecordingPermissionGranted}}' : `✗ ${r.hint}`
     return
   }
-  if (act === 'save-settings') return saveSettings()
+  if (act === 'save-settings') {
+    if (btn.dataset.saving) return
+    btn.dataset.saving = 'true'
+    try { await saveSettings() } finally { delete btn.dataset.saving }
+    return
+  }
   if (act === 'mcp-reload') {
     const r = await api('mcp/reload', { method: 'POST', body: {} })
     toast(`MCP{{msg:labelSeparator}}${r.servers.map((s) => `${s.name}=${MCP_STATE[s.state] ?? s.state}`).join(' ') || '{{msg:notConfigured2}}'}`)

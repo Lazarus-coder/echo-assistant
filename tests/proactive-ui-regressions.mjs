@@ -199,7 +199,7 @@ test('manual catch-up reads the last day from any chat, leaves last visit alone 
   const dialog = h.get('#catchUp')
   dialog.showModal = () => { dialog.open = true }
   let body
-  h.get('#catchUpBody').replaceChildren = (node) => { body = node }
+  h.get('#catchUpBody').replaceChildren = (node) => { body = node; body.isConnected = true }
   h.context.localStorage.setItem = () => assert.fail('manual check must not change return timing')
   h.run("S.current = 'other'; api = async () => { throw new Error('offline') }")
   await h.run('showCatchUp()')
@@ -215,6 +215,81 @@ test('manual catch-up reads the last day from any chat, leaves last visit alone 
   assert.ok(Math.abs(Date.now() - since - 86400000) < 5000)
   assert.match(body.innerHTML, /新增记忆 · 1/)
   assert.equal(h.run('S.current'), 'other')
+})
+
+test('only manual host Catch up reads prepared text, separately from the ordinary brief', async () => {
+  const h = harness(), dialog = h.get('#catchUp'), cue = h.get('#aheadReady')
+  const item = { id: 'a1', kind: 'checklist', reason: 'activity', project: 'Project <img>', text: '<script>\n**step**' }
+  const calls = []
+  let body, finish
+  dialog.showModal = () => { dialog.open = true }
+  h.get('#catchUpBody').replaceChildren = node => {
+    if (body) body.isConnected = false
+    body = node
+    node.isConnected = true
+  }
+  h.context.load = async route => {
+    calls.push(route.split('?')[0])
+    if (route === 'ahead') return { item }
+    return { items: [] }
+  }
+  await h.run('api = load; S.boot = {localTools:false}; updateAheadReady(true); showCatchUp()')
+  assert.deepEqual(calls, ['brief'])
+  assert.ok(cue.hidden)
+  await h.run('S.boot.localTools = true; showCatchUp()')
+  assert.deepEqual(calls, ['brief', 'brief', 'ahead'])
+  assert.equal(cue.hidden, false)
+  assert.match(body.innerHTML, /<details class="fold ahead-result">/)
+  assert.match(body.innerHTML, /Echo 准备的清单.*Project &lt;img&gt;.*最近的活动/)
+  assert.ok(body.innerHTML.includes('&lt;script&gt;\n**step**'))
+  assert.doesNotMatch(body.innerHTML, /目前没有|<script>|<img>|use-note|view-preparation/)
+  assert.ok(!h.run('S.brief'))
+  h.context.delayed = route => route === 'ahead' ? new Promise(resolve => { finish = resolve }) : Promise.resolve({ items: [] })
+  const late = h.run('api = delayed; showCatchUp()')
+  const stale = body
+  await h.run('api = load; showCatchUp()')
+  finish({ item: null })
+  await late
+  assert.ok(!cue.hidden && !stale.innerHTML && body.innerHTML.includes('Project'))
+  await h.run("api = async route => { if (route === 'ahead') throw Error(); return {items:[{kind:'facts',count:2}]} }; showCatchUp()")
+  assert.match(body.innerHTML, /无法查看 Echo 提前准备的内容/)
+  assert.match(body.innerHTML, /新增记忆 · 2/)
+})
+
+test('Copy and Dismiss act only on the current host result, leave chat untouched and keep Catch up open', async () => {
+  const h = harness(), dialog = h.get('#catchUp'), button = element(), result = element(), status = element()
+  const calls = [], copied = []
+  h.run('S.boot = {localTools:true}; updateAheadReady(true)')
+  dialog.open = button.isConnected = true
+  h.get('#input').value = 'Chat draft'
+  button.dataset = { action: 'copy-ahead', id: 'item/1' }
+  result.parentElement = { childElementCount: 0 }
+  result.querySelector = selector => selector === '.ahead-text' ? { textContent: 'Only the result' } : status
+  button.closest = () => result
+  result.remove = () => { button.isConnected = false }
+  h.context.navigator = { clipboard: { writeText: value => copied.push(value) } }
+  h.context.event = { target: { closest: () => button } }
+  h.context.send = async (route, options) => {
+    calls.push([route, options.method])
+    if (calls.length === 1) throw Error()
+    return { ok: true }
+  }
+  const click = () => h.run('api = send; handleAction(event)')
+  await click()
+  assert.deepEqual(copied, ['Only the result'])
+  button.dataset.action = 'dismiss-ahead'
+  h.run('S.boot.localTools = false')
+  await click()
+  assert.deepEqual(calls, [])
+  h.run('S.boot.localTools = true')
+  await click()
+  assert.match(status.textContent, /重试/)
+  assert.ok(button.isConnected && !button.disabled)
+  await Promise.all([click(), click()])
+  assert.deepEqual(calls, [['ahead/item%2F1', 'DELETE'], ['ahead/item%2F1', 'DELETE']])
+  assert.ok(dialog.open && !button.isConnected && h.get('#aheadReady').hidden)
+  assert.match(result.parentElement.innerHTML, /目前没有/)
+  assert.equal(h.get('#input').value, 'Chat draft')
 })
 
 test('accepting a dated suggestion enables its deadline watch', async () => {
