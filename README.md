@@ -40,6 +40,8 @@ ECHO_BIND=local npm start
 
 Open [Echo on this Mac](http://127.0.0.1:8787). For chat, enter a compatible provider's endpoint, API key, and model, or start Ollama with a downloaded model and choose **Ollama (local) → Check connection**. You can switch between English and Simplified Chinese in **Settings → Language**.
 
+For GPT-6.3 Astra, select OpenAI and enter `gpt-6.3-astra`. Echo uses the Responses API with `store: false`. Thinking switches reasoning effort from low to high. Output limits include reasoning tokens. Choose a separate background model if you want to keep memory and preparation costs down.
+
 For the **Mac menu bar**, install Xcode Command Line Tools and run the following in a second terminal from the same checkout. Leave the server running.
 
 ```bash

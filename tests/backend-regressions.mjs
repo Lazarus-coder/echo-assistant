@@ -253,6 +253,77 @@ try {
     }
   })
 
+  await test('Astra streams tool rounds without persisting encrypted response items', async () => {
+    const previousUrl = process.env.ECHO_BACKEND_TEST_URL
+    const conv = await store.createConversation()
+    const requests = []
+    const model = 'gpt-6.3-astra'
+    const frame = event => 'data: ' + JSON.stringify(event) + '\n\n'
+    const call = { type: 'function_call', call_id: 'call_1', status: 'completed', name: 'local_time', arguments: '{}' }
+    const message = text => ({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] })
+    try {
+      process.env.ECHO_BACKEND_TEST_URL = 'https://api.openai.com/v1'
+      globalThis.fetch = async (url, options) => {
+        assert.equal(url, 'https://api.openai.com/v1/responses')
+        const body = JSON.parse(options.body)
+        assert.equal(body.store, false)
+        assert.equal(body.model, model)
+        assert.ok(!('temperature' in body || 'max_tokens' in body || 'stream_options' in body || 'enable_thinking' in body))
+        if (!body.stream) {
+          assert.deepEqual(body.text.format, { type: 'json_object' })
+          assert.equal(body.input[1].content[1].type, 'input_image')
+          assert.equal(body.reasoning.effort, 'low')
+          return Response.json({ status: 'completed', output: [message('{"ok":true}')] })
+        }
+        requests.push(body)
+        assert.ok(body.tools.some(t => t.type === 'function' && t.name === 'local_time' && !t.strict))
+        assert.equal(body.reasoning.effort, 'high')
+        const first = requests.length === 1
+        const progress = { ...message('Checking'), phase: 'commentary' }
+        const output = first ? [progress, { type: 'reasoning', encrypted_content: 'opaque-fixture', summary: [] }, call] : [message('Clock result')]
+        const response = { status: 'completed', output, usage: { input_tokens: 6, output_tokens: 4, output_tokens_details: { reasoning_tokens: 2 } } }
+        return streamingResponse([
+          first ? frame({ type: 'response.output_item.added', output_index: 0, item: progress }) : '',
+          frame({ type: 'response.output_text.delta', output_index: 0, delta: first ? 'Checking' : 'Clock result' }),
+          frame({ type: 'response.completed', response }),
+        ])
+      }
+      const { events } = await collect(runTurn({ conversationId: conv.id, userText: 'Check time.', model, enableThinking: true }))
+      assert.equal(events.at(-1)?.message?.runStatus, 'completed')
+      assert.deepEqual(events.at(-1).usage, { prompt_tokens: 12, completion_tokens: 8, reasoning_tokens: 4 })
+      assert.equal(events.filter(e => e.type === 'delta').map(e => e.text).join(''), 'Clock result')
+      assert.equal(requests.length, 2)
+      assert.equal(requests[1].input.at(-3).encrypted_content, 'opaque-fixture')
+      assert.equal(requests[1].input.at(-1).type, 'function_call_output')
+      assert.equal(requests[1].input.at(-1).call_id, 'call_1')
+      assert.ok(!JSON.stringify(await store.getConversation(conv.id)).includes('opaque-fixture'))
+      assert.ok((await upstreamChatWithImage({ model, system: 'JSON only', prompt: 'test', imageDataUrl: 'data:image/png;base64,YQ==' })).ok)
+      const progress = { ...message('Searching'), phase: 'commentary' }
+      progress.content[0].annotations = [{ type: 'url_citation', url: 'https://example.com/progress' }]
+      globalThis.fetch = async () => Response.json({ status: 'completed', output: [progress, message('Final answer')] })
+      const search = await nativeSearch('fixture', { model })
+      assert.equal(search.answer, 'Final answer')
+      assert.deepEqual(search.sources, [])
+      globalThis.fetch = async () => Response.json({ status: 'completed', output: [{ ...message('Partial'), status: 'incomplete' }] })
+      await assert.rejects(nativeSearch('fixture', { model }), /中断/)
+      const request = () => collect(streamChat({ baseUrl: process.env.ECHO_BACKEND_TEST_URL, apiKey: 'fixture',
+        body: { model, messages: [], tools: [{ type: 'function', function: { name: 'local_time' } }] } }))
+      globalThis.fetch = async () => streamingResponse([frame({ type: 'response.output_item.done', item: call }), 'data: [DONE]\n\n'])
+      await assert.rejects(request(), /中断/)
+      globalThis.fetch = async () => streamingResponse([frame({ type: 'response.incomplete',
+        response: { incomplete_details: { reason: 'max_output_tokens' }, output: [call] } })])
+      const { result } = await request()
+      assert.equal(result.finishReason, 'length')
+      assert.deepEqual(result.toolCalls, [])
+      globalThis.fetch = async () => streamingResponse([frame({ type: 'response.completed',
+        response: { status: 'completed', output: [call, { ...call, call_id: 'call_2', arguments: '[]' }] } })])
+      await assert.rejects(request(), /工具/)
+    } finally {
+      process.env.ECHO_BACKEND_TEST_URL = previousUrl
+      globalThis.fetch = originalFetch
+    }
+  })
+
   await test('DeepSeek tool turns replay per-step reasoning only on their original BYOK connection', async () => {
     const previousUrl = process.env.ECHO_BACKEND_TEST_URL, previousKey = process.env.ECHO_BACKEND_TEST_KEY
     const base = 'https://api.deepseek.com/v1'

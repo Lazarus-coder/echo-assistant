@@ -10,7 +10,8 @@ import { bindAddress, describeListener } from './lib/listener.mjs'
 import { promises as fs } from 'node:fs'
 import { loadConfig, saveConfig, upstreamCreds, deepMerge, checkLegacyProfile, ATTENTION_STYLES, P, DATA, ROOT } from './lib/config.mjs'
 import { loadEnvFile } from './lib/env.mjs'
-import { modelRequestOptions, thinkingOptions } from './lib/upstream.mjs'
+import { isAstra } from './lib/astra.mjs'
+import { complete, modelRequestOptions, thinkingOptions } from './lib/upstream.mjs'
 import { log } from './lib/log.mjs'
 import { readJSON, writeJSON, nowIso, clip, assertId, newId } from './lib/util.mjs'
 import {
@@ -408,24 +409,22 @@ async function generateTitle(conversationId, userText, assistantText) {
   try {
     const { apiKey, baseUrl, configured } = upstreamCreds()
     if (!configured) return
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      ...modelRequestOptions(baseUrl, apiKey),
-      body: JSON.stringify({
-        model: cfg.upstream.utilityModel || cfg.upstream.defaultModel,
+    const model = cfg.upstream.utilityModel || cfg.upstream.defaultModel
+    const { content } = await complete({
+      baseUrl, apiKey,
+      body: {
+        model,
         messages: [
           { role: 'system', content: runtimeText('server.titlePrompt') },
           { role: 'user', content: runtimeText('server.titleInput', clip(userText, 600), clip(assistantText, 400)) },
         ],
-        max_tokens: 40,
+        max_tokens: isAstra(baseUrl, model) ? 512 : 40,
         temperature: 0.2,
         ...thinkingOptions(baseUrl),
-      }),
+      },
       signal: AbortSignal.timeout(20000),
     })
-    if (!res.ok) return
-    const data = await res.json()
-    const title = String(data.choices?.[0]?.message?.content ?? '').trim().replace(/^["'「《]+|["'」》]+$/g, '').slice(0, 30)
+    const title = String(content).trim().replace(/^["'「《]+|["'」》]+$/g, '').slice(0, 30)
     if (title) await mutateConversation(conversationId, conv => {
       if (hasDefaultTitle(conv)) { conv.title = title; conv.defaultTitle = false }
     })
