@@ -78,6 +78,7 @@ import {
 import { pruneStorage, storageStats, sweepTempCaptures, ensureStorageDirs, privateCaptureSpool } from './lib/storage.mjs'
 import { record, metricsSummary } from './lib/metrics.mjs'
 import { polishText, MODES } from './lib/polish.mjs'
+import { prepareNote, noteDestination, cancelNotePreparation, cancelNotePreparations, failInterruptedNotes } from './lib/note-preparation.mjs'
 import { ingestFrame, companionStatus, pendingBubbles, setCompanion, openBubble, dismissBubble, expireBubble } from './lib/companion.mjs'
 import {
   UPSTREAM_PRESETS,
@@ -1077,33 +1078,42 @@ async function api(req, res, url) {
       const id = noteId(body.id)
       const text = typeof body.text === 'string' ? body.text.trim() : ''
       if (!text || text.length > 4000) return send(res, 400, { error: 'invalid_note' })
-      const { remindIn } = body
-      if (remindIn !== undefined && !validNoteReminder(remindIn)) return send(res, 400, { error: 'invalid_note_reminder' })
-      let note
+      const { remindIn, prepare = false } = body
+      if (typeof prepare !== 'boolean' || (prepare && !remindIn) || (remindIn !== undefined && !validNoteReminder(remindIn))) {
+        return send(res, 400, { error: 'invalid_note_reminder' })
+      }
+      const destination = prepare ? noteDestination(await loadConfig()) : null
+      let note, created = false
       await mutateState((state) => {
         checkNotesGeneration(startedGeneration)
         const notes = state.notes ??= []
         note = notes.find((n) => n.id === id)
         if (note) {
-          if (note.text !== text || note.remindIn?.bundleId !== remindIn?.bundleId || note.remindIn?.name !== remindIn?.name) {
+          if (note.text !== text || note.remindIn?.bundleId !== remindIn?.bundleId ||
+              note.remindIn?.name !== remindIn?.name || Boolean(note.preparation) !== prepare) {
             throw Object.assign(new Error('invalid_note'), { status: 409 })
           }
           return
         }
         if (notes.length >= 100) throw Object.assign(new Error('notes_full'), { status: 409 })
         note = { id, text, createdAt: nowIso(), ...(remindIn ? { remindIn } : {}) }
+        if (prepare) note.preparation = { status: 'preparing' }
+        created = true
         notes.unshift(note)
       })
       checkNotesGeneration(startedGeneration)
-      if (remindIn) reminderRevision++
+      if (created && remindIn) reminderRevision++
+      if (created && prepare) prepareNote(note, destination)
       return send(res, 200, { note })
     }
     if (method === 'DELETE' && (seg.length === 3 || (seg.length === 4 && seg[3] === 'reminder'))) {
       const id = noteId(seg[2])
       await mutateState((state) => {
         checkNotesGeneration(startedGeneration)
+        cancelNotePreparation(id)
         if (seg.length === 4) {
           const note = state.notes?.find((item) => item.id === id)
+          if (note?.preparation?.status === 'preparing') delete note.preparation
           if (note) delete note.remindIn
         } else state.notes = (state.notes ?? []).filter((note) => note.id !== id)
       })
@@ -1544,6 +1554,7 @@ async function wipeEverything({ includeConversations = false, local = false } = 
   if (wiping) throw Object.assign(new Error(runtimeText('server.wipeInProgress')), { status: 409 })
   wiping = true
   backgroundSuspended = true
+  if (includeConversations && local) cancelNotePreparations()
   try {
   await cancelDiscovery(runtimeText('server.privacyReset'))
   cancelCommitmentWork(runtimeText('server.privacyReset'))
@@ -1997,6 +2008,7 @@ async function boot() {
   await fs.mkdir(P.logs, { recursive: true })
   await ensureStorageDirs()
   await recoverRuns()
+  await mutateState(failInterruptedNotes)
   await ensureLocalToken()
   const envResult = await loadEnvFile(P.env)
   await ensureCore()
@@ -2034,6 +2046,7 @@ async function shutdown(signal) {
   clearInterval(tick)
   clearInterval(proactiveTimer)
   clearInterval(preparationTimer)
+  cancelNotePreparations()
   cancelDiscovery(runtimeText('server.stopping')).catch(() => {})
   cancelCommitmentWork(runtimeText('server.stopping'))
   cancelAndDrainResearch(runtimeText('server.stopping')).catch(() => {})

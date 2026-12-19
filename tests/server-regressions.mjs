@@ -19,6 +19,9 @@ let app
 let logs = ''
 const requestsFile = path.join(sandbox, 'model-requests.jsonl')
 const discoveryFile = path.join(sandbox, 'discovery-requests.jsonl')
+const noteCancellations = path.join(sandbox, 'note-cancellations.jsonl')
+const preparedText = 'PRIVATE_DRAFT_' + randomUUID()
+const providerError = 'PRIVATE_PROVIDER_ERROR_' + randomUUID()
 
 async function jsonLines(file) {
   return (await fs.readFile(file, 'utf8').catch(() => '')).split('\n').filter(Boolean).map((line) => JSON.parse(line))
@@ -132,6 +135,22 @@ try {
       const body = JSON.parse(raw)
       await fs.appendFile(${JSON.stringify(requestsFile)}, JSON.stringify({ ...body, endpoint: url }) + '\\n')
       if (!body.stream) {
+        const note = String(body.messages.findLast((message) => message.role === 'user')?.content).match(/NOTE_TEST_(READY|FAIL|INVALID|STOP|DELETE|WIPE)_[a-f0-9-]+/)
+        if (note) {
+          if (redirect !== 'error') throw new Error('Note preparation must not follow redirects')
+          if (note[1] === 'FAIL') return new Response(${JSON.stringify(providerError)}, { status: 503 })
+          if (note[1] === 'INVALID') return Response.json({ choices: [{ message: { content: 'not-json' } }] })
+          if (note[1] !== 'READY') {
+            // Simulate a provider finishing successfully even after the local request was cancelled.
+            if (!signal.aborted) await new Promise((resolve) => {
+              const timer = setTimeout(resolve, 3000)
+              signal.addEventListener('abort', () => { clearTimeout(timer); resolve() }, { once: true })
+            })
+            await fs.appendFile(${JSON.stringify(noteCancellations)}, JSON.stringify({ text: note[0], aborted: signal.aborted }) + '\\n')
+          }
+          const content = JSON.stringify({ kind: 'draft', text: ${JSON.stringify(preparedText)} })
+          return Response.json({ choices: [{ message: { content } }] })
+        }
         let selected
         try { selected = JSON.parse(body.messages.at(-1).content) } catch {}
         const wording = selected?.topic?.startsWith('Policy fixture ')
@@ -1108,6 +1127,120 @@ try {
     assert.equal((await fetch(base + '/api/notes/' + note.id)).status, 404)
     assert.ok(!(await fs.readFile(stateFile, 'utf8')).includes(input.text))
     assert.ok(!logs.includes(input.text))
+  })
+
+  const preparationInput = (scenario) => ({ id: randomUUID(), text: 'NOTE_TEST_' + scenario + '_' + randomUUID(), remindIn, prepare: true })
+  const noteRequests = async (input) => (await jsonLines(requestsFile)).filter((request) => JSON.stringify(request.messages).includes(input.text))
+  const readNote = async (id) => (await (await fetch(base + '/api/notes/' + id)).json()).note
+  const stopNote = (id, suffix = '/reminder') => fetch(base + '/api/notes/' + id + suffix, { method: 'DELETE', headers: noteHeaders })
+  const finishedNote = (id) => waitUntil(async () => {
+    const note = await readNote(id)
+    return note?.preparation && note.preparation.status !== 'preparing' && note
+  })
+
+  await test('note preparation is explicit, scoped to one note, and safe to replay', async () => {
+    const input = preparationInput('READY')
+    for (const prepare of ['true', 1, null, [], {}]) assert.equal((await post('notes', { ...input, prepare })).status, 400)
+    assert.equal((await post('notes', { ...input, remindIn: undefined })).status, 400)
+    const remote = { ...noteHeaders, origin: 'https://example.invalid' }
+    assert.equal((await fetch(base + '/api/notes', { method: 'POST', headers: remote, body: JSON.stringify(input) })).status, 403)
+    assert.deepEqual(await listNotes(), [])
+    const old = { id: randomUUID(), text: 'OTHER_NOTE_' + randomUUID(), remindIn }
+    assert.equal((await post('notes', old)).status, 200)
+    assert.equal((await post('notes', { ...old, prepare: false })).status, 200)
+    assert.equal((await post('notes', { ...old, prepare: true })).status, 409)
+    assert.equal((await readNote(old.id)).preparation, undefined)
+    const privateContext = 'PRIVATE_CONTEXT_' + randomUUID()
+    assert.equal((await patch('settings', { config: { memory: { enabled: true, inject: true, extract: false } } })).status, 200)
+    assert.equal((await patch('relationships/profile', {
+      enabled: true, tone: 'warm', support: 'practical', preferredName: privateContext, boundaries: privateContext,
+    })).status, 200)
+    assert.equal((await post('memory/observation', { text: privateContext })).status, 200)
+    const saved = await post('notes', input)
+    assert.equal(saved.status, 200)
+    assert.deepEqual((await saved.json()).note.preparation, { status: 'preparing' })
+    assert.equal((await post('notes', input)).status, 200)
+    assert.equal((await post('notes', { ...input, prepare: false })).status, 409)
+    const ready = await finishedNote(input.id)
+    assert.deepEqual(ready.preparation, { status: 'ready', kind: 'draft', text: preparedText })
+    assert.deepEqual((await (await post('notes', input)).json()).note, ready)
+    const requests = await noteRequests(input)
+    assert.equal(requests.length, 1)
+    const [call] = requests
+    assert.deepEqual(call.messages.map((message) => message.role), ['system', 'user'])
+    assert.equal(call.tools, undefined)
+    assert.deepEqual(JSON.parse(call.messages[1].content), { note: input.text, app: remindIn.name, style: { tone: 'warm', support: 'practical' } })
+    for (const text of [input.id, remindIn.bundleId, old.text, privateContext]) assert.ok(!JSON.stringify(call.messages).includes(text))
+    assert.deepEqual(await noteRequests(old), [])
+    const index = await reminders()
+    assert.deepEqual(index.reminders, [{ id: input.id, remindIn }, { id: old.id, remindIn }])
+    const lan = await (await fetch(base + '/api/backup', { headers: remote })).text()
+    assert.ok(!lan.includes(preparedText) && !lan.includes(input.text))
+    assert.equal((await fetch(base + '/api/notes/' + input.id, { headers: remote })).status, 403)
+    const chat = await post('chat', { conversationId: 'main', userText: 'Which notes do I have?' })
+    assert.match(await chat.text(), /"type":"done"/)
+    const chatPrompt = JSON.stringify((await jsonLines(requestsFile)).findLast((request) => request.stream).messages)
+    assert.ok(!chatPrompt.includes(preparedText) && !chatPrompt.includes(input.text))
+    assert.equal((await stopNote(input.id)).status, 200)
+    const stopped = await readNote(input.id)
+    assert.equal(stopped.remindIn, undefined)
+    assert.deepEqual(stopped.preparation, ready.preparation)
+    assert.equal((await post('notes', input)).status, 409)
+    assert.equal((await noteRequests(input)).length, 1)
+  })
+
+  await test('a preparation failure keeps the note, hides provider details and never retries on replay', async () => {
+    assert.equal((await patch('settings', { config: { memory: { inject: false } } })).status, 200)
+    for (const scenario of ['FAIL', 'INVALID']) {
+      const input = preparationInput(scenario)
+      assert.equal((await post('notes', input)).status, 200)
+      const failed = await finishedNote(input.id)
+      assert.equal(failed.text, input.text)
+      assert.deepEqual(failed.preparation, { status: 'failed' })
+      assert.deepEqual((await (await post('notes', input)).json()).note, failed)
+      const requests = await noteRequests(input)
+      assert.equal(requests.length, 1)
+      assert.deepEqual(JSON.parse(requests[0].messages[1].content), { note: input.text, app: remindIn.name })
+    }
+    assert.ok(!JSON.stringify(await listNotes()).includes(providerError))
+    assert.ok(!logs.includes(providerError))
+  })
+
+  await test('stopping, deleting or wiping a pending note cancels the provider and rejects its late result', async () => {
+    for (const operation of ['STOP', 'DELETE', 'WIPE']) {
+      const input = preparationInput(operation)
+      const saved = await post('notes', input)
+      assert.equal(saved.status, 200)
+      assert.deepEqual((await saved.json()).note.preparation, { status: 'preparing' })
+      await waitUntil(async () => (await noteRequests(input)).length)
+      assert.equal((await post('notes', input)).status, 200)
+      const queued = preparationInput('READY')
+      const cancelled = preparationInput('READY')
+      if (operation === 'STOP') {
+        for (const note of [cancelled, queued]) {
+          const response = await post('notes', note)
+          assert.deepEqual((await response.json()).note.preparation, { status: 'preparing' })
+          assert.deepEqual(await noteRequests(note), [])
+        }
+        assert.equal((await stopNote(cancelled.id)).status, 200)
+      }
+      const action = operation === 'WIPE' ? await post('memory/wipe', { confirm: 'WIPE', scope: 'all' })
+        : await stopNote(input.id, operation === 'STOP' ? '/reminder' : '')
+      assert.equal(action.status, 200)
+      const result = await waitUntil(async () => (await jsonLines(noteCancellations)).find((row) => row.text === input.text))
+      assert.equal(result.aborted, true, operation)
+      assert.equal((await noteRequests(input)).length, 1)
+      if (operation === 'STOP') {
+        assert.equal((await finishedNote(queued.id)).preparation.status, 'ready')
+        assert.deepEqual(await noteRequests(cancelled), [], 'a cancelled queued note must never leave the Mac')
+        const stopped = await readNote(input.id)
+        assert.equal(stopped.text, input.text)
+        assert.equal(stopped.remindIn, undefined)
+        assert.equal(stopped.preparation, undefined)
+      } else assert.equal((await fetch(base + '/api/notes/' + input.id)).status, 404)
+    }
+    assert.deepEqual(await listNotes(), [])
+    assert.ok(!(await fs.readFile(path.join(dataDir, 'state.json'), 'utf8')).includes(preparedText))
   })
 
   await test('setting a wizard password enables login and keeps the current browser signed in with malformed foreign cookies', async () => {
