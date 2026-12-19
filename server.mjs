@@ -53,6 +53,7 @@ import {
 } from './lib/memory.mjs'
 import { runDream, dreamStatus, dreamRunning, updateLoop } from './lib/dream.mjs'
 import { returnBrief } from './lib/brief.mjs'
+import { inQuietHours } from './lib/attention.mjs'
 import { proactiveTick, proactiveStatus, proactivePreview } from './lib/proactive.mjs'
 import { applyFeedback, agencyStats, messageWithFeedback, optionalReminderTopic, setTopicMute } from './lib/agency.mjs'
 import { listCommitments, createCommitment, updateCommitment, requestPreparation, answerPreparation, prepareDueCommitments, cancelCommitmentWork } from './lib/commitments.mjs'
@@ -220,6 +221,7 @@ const apiErrorMessages = {
   'bad path': ['路径无效', 'Invalid path'],
   'unknown_relationship_route': ['人物资料地址无效', 'Unknown relationship route'],
   'invalid_note': ['请检查随手记编号和内容，正文需为 1 至 4000 个字符。', 'Check the note ID and use 1 to 4,000 characters of text.'],
+  'invalid_note_reminder': ['请重新选择提醒所用的 Mac 应用。', 'Choose a Mac app for the reminder again.'],
   'notes_full': ['已有 100 条随手记，请删除一条后再保存。', 'You have 100 notes. Delete one to save another.'],
   'local_tools_only': ['请在这台 Mac 的浏览器中操作', 'Open Echo in a browser on this Mac'],
   'privacy_reset_running': ['正在清除个人资料，请稍后重试', 'A privacy reset is in progress. Try again shortly.'],
@@ -697,6 +699,15 @@ function noteId(value) {
   return value.toLowerCase()
 }
 
+function validNoteReminder(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 2) return false
+  const { bundleId, name } = value
+  return typeof bundleId === 'string' && bundleId.length <= 255 && /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(bundleId) &&
+    bundleId.split('.').every((part) => /[a-z0-9]/i.test(part)) &&
+    typeof name === 'string' && name.length > 0 && name.length <= 120 && name === name.trim() &&
+    !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(name) && /[^\s\p{Cf}]/u.test(name)
+}
+
 // A POST body or authentication check can finish after a full reset has already returned.
 let notesGeneration = 0
 function checkNotesGeneration(started) {
@@ -1036,10 +1047,25 @@ async function api(req, res, url) {
 
   if (seg[1] === 'notes') {
     if (!isLocalToolsRequest(req)) return send(res, 403, { error: 'local_tools_only' })
-    if (method === 'GET' && p === 'notes') {
-      const { notes = [] } = await readState()
+    if (url.pathname.includes('//')) return send(res, 404, { error: 'unknown route' })
+    if (method === 'GET' && seg.length <= 3) {
+      const { notes = [], attention } = await readState()
+      if (p === 'notes/reminders') {
+        // The Mac matches app activations locally. Polling never sends it note text or requests a capture.
+        const reminders = notes.filter((note) => validNoteReminder(note.remindIn)).map(({ id, remindIn }) => ({ id, remindIn }))
+        const screen = cfg.screen?.enabled && reminders.length ? await workingContext() : null
+        const now = Date.now()
+        const canPrompt = !inflight.size && !inQuietHours(now, cfg.proactive?.quietHours) &&
+          !(Date.parse(attention?.pausedUntil) > now) &&
+          !(screen?.freshness === 'fresh' && ['meeting', 'deep'].includes(screen.focus))
+        checkNotesGeneration(startedGeneration)
+        return send(res, 200, { reminders, canPrompt })
+      }
       checkNotesGeneration(startedGeneration)
-      return send(res, 200, { notes })
+      if (p === 'notes') return send(res, 200, { notes })
+      const id = noteId(seg[2])
+      const note = notes.find((item) => item.id === id)
+      return note ? send(res, 200, { note }) : send(res, 404, { error: 'not found' })
     }
     if (method === 'POST' && p === 'notes') {
       const limit = 32 * 1024 // Includes room for 4,000 JSON-escaped UTF-16 code units.
@@ -1048,27 +1074,36 @@ async function api(req, res, url) {
       const id = noteId(body.id)
       const text = typeof body.text === 'string' ? body.text.trim() : ''
       if (!text || text.length > 4000) return send(res, 400, { error: 'invalid_note' })
+      const { remindIn } = body
+      if (remindIn !== undefined && !validNoteReminder(remindIn)) return send(res, 400, { error: 'invalid_note_reminder' })
       let note
       await mutateState((state) => {
         checkNotesGeneration(startedGeneration)
         const notes = state.notes ??= []
         note = notes.find((n) => n.id === id)
         if (note) {
-          if (note.text !== text) throw Object.assign(new Error('invalid_note'), { status: 409 })
+          if (note.text !== text || note.remindIn?.bundleId !== remindIn?.bundleId || note.remindIn?.name !== remindIn?.name) {
+            throw Object.assign(new Error('invalid_note'), { status: 409 })
+          }
           return
         }
         if (notes.length >= 100) throw Object.assign(new Error('notes_full'), { status: 409 })
-        note = { id, text, createdAt: nowIso() }
+        note = { id, text, createdAt: nowIso(), ...(remindIn ? { remindIn } : {}) }
         notes.unshift(note)
       })
+      checkNotesGeneration(startedGeneration)
       return send(res, 200, { note })
     }
-    if (method === 'DELETE' && seg.length === 3) {
+    if (method === 'DELETE' && (seg.length === 3 || (seg.length === 4 && seg[3] === 'reminder'))) {
       const id = noteId(seg[2])
       await mutateState((state) => {
         checkNotesGeneration(startedGeneration)
-        state.notes = (state.notes ?? []).filter((note) => note.id !== id)
+        if (seg.length === 4) {
+          const note = state.notes?.find((item) => item.id === id)
+          if (note) delete note.remindIn
+        } else state.notes = (state.notes ?? []).filter((note) => note.id !== id)
       })
+      checkNotesGeneration(startedGeneration)
       return send(res, 200, { ok: true })
     }
     return send(res, 404, { error: 'unknown route' })

@@ -716,6 +716,37 @@ $('#catchUp').addEventListener('close', () => {
 })
 
 /* Notes stay outside chat until the user copies one into a draft. */
+function noteReminderHtml(note) {
+  if (!note.remindIn?.name) return ''
+  const label = '{{html:noteReminderIn}}'.replace('{app}', () => `<bdi>${esc(note.remindIn.name)}</bdi>`)
+  return `<div class="row note-reminder">
+    <span class="small" id="note-reminder-${esc(note.id)}">${label}</span>
+    <button type="button" class="btn small ghost right" data-action="stop-note-reminder" data-id="${esc(note.id)}"
+      aria-describedby="note-reminder-${esc(note.id)}">{{html:stopNoteReminder}}</button>
+  </div>`
+}
+
+async function stopNoteReminder(btn) {
+  const dialog = $('#localNotes')
+  const current = () => dialog.open && btn.isConnected && S.boot?.localTools
+  if (btn.disabled || !current()) return
+  const focused = document.activeElement === btn
+  btn.disabled = true
+  let stopped = false
+  try {
+    const result = await api(`notes/${encodeURIComponent(btn.dataset.id)}/reminder`, { method: 'DELETE' })
+    stopped = result?.ok === true
+  } catch {}
+  if (!current()) return
+  btn.disabled = false
+  $('#noteStatus').textContent = stopped ? '{{msg:noteReminderStopped}}' : '{{msg:noteReminderFailed}}'
+  if (focused && [btn, dialog, document.body].includes(document.activeElement)) {
+    const target = stopped ? $('[data-action="use-note"]', btn.closest('article')) : btn
+    target?.focus()
+  }
+  if (stopped) btn.closest('.note-reminder').remove()
+}
+
 async function showNotes() {
   if (!S.boot?.localTools) return
   const dialog = $('#localNotes')
@@ -730,7 +761,8 @@ async function showNotes() {
   try {
     const { notes } = await api('notes')
     list.innerHTML = notes.map(n => `<article>
-      <p dir="auto">${esc(n.text)}</p>
+      <p class="note-body" dir="auto">${esc(n.text)}</p>
+      ${noteReminderHtml(n)}
       <div class="row"><time class="small muted">${fmtTime(n.createdAt)}</time>
         <button class="btn small ghost right" data-action="delete-note" data-id="${esc(n.id)}">{{html:delete}}</button>
         <button class="btn small" data-action="use-note">{{html:addToDraft}}</button>
@@ -4022,6 +4054,7 @@ async function handleAction(e) {
     return
   }
   if (act === 'notes') return showNotes()
+  if (act === 'stop-note-reminder') return stopNoteReminder(btn)
   if (act === 'delete-note') {
     if (btn.disabled || !S.boot?.localTools || !confirm('{{msg:deleteNoteConfirm}}')) return
     btn.disabled = true
@@ -4042,7 +4075,7 @@ async function handleAction(e) {
       $('#localNotes').close()
     }
     const input = $('#input')
-    const prompt = act === 'use-note' ? $('p', btn.closest('article')).textContent : btn.dataset.prompt || btn.textContent
+    const prompt = act === 'use-note' ? $('.note-body', btn.closest('article')).textContent : btn.dataset.prompt || btn.textContent
     input.value = input.value.trim() ? `${input.value}\n${prompt}` : prompt
     POLISH.last = null
     renderPolishBox()

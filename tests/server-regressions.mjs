@@ -937,15 +937,113 @@ try {
     assert.deepEqual(await listNotes(), [])
   })
 
+  const reminders = async () => {
+    const response = await fetch(base + '/api/notes/reminders')
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    return response.json()
+  }
+  const remindIn = { bundleId: 'com.example.Writer-2', name: '笔记 Writer 🌱' }
+  await test('app reminders validate the exact target, replay safely and disarm without deleting the note', async () => {
+    const input = { id: randomUUID(), text: 'PRIVATE_NOTE_' + randomUUID(), remindIn }
+    const url = base + '/api/notes/' + input.id
+    const remove = (suffix) => fetch(url + suffix, { method: 'DELETE', headers: noteHeaders })
+    const calls = (await jsonLines(requestsFile)).length
+    for (const invalid of [null, [], 'app', {}, { bundleId: remindIn.bundleId }, { ...remindIn, title: 'Window' },
+      ...['Writer', '.app', 'org..app', 'org.-', 'org.bad/name', 'org.app\n', 'org.' + 'a'.repeat(252)].map((bundleId) => ({ ...remindIn, bundleId })),
+      ...[false, '', ' ', ' name', 'x\napp', 'a\u0000b', 'a\u2028b', '\u202Ename', '\uD800', 'a'.repeat(121)].map((name) => ({ ...remindIn, name })),
+    ]) assert.equal((await post('notes', { ...input, remindIn: invalid })).status, 400)
+    assert.deepEqual(await listNotes(), [])
+    const [saved, replay] = await Promise.all([input, { ...input, text: '  ' + input.text }].map(async (body) => (await post('notes', body)).json()))
+    assert.deepEqual(saved, replay)
+    assert.deepEqual(saved.note, { ...input, createdAt: new Date(saved.note.createdAt).toISOString() })
+    for (const target of [undefined, { ...remindIn, bundleId: 'com.example.Different' }, { ...remindIn, name: 'Different' }]) {
+      assert.equal((await post('notes', { ...input, remindIn: target })).status, 409)
+    }
+    const plain = { id: randomUUID(), text: 'Ordinary note' }
+    assert.equal((await post('notes', plain)).status, 200)
+    assert.equal((await post('notes', { ...plain, remindIn })).status, 409)
+    const index = await reminders()
+    assert.deepEqual(index, { reminders: [{ id: input.id, remindIn }], canPrompt: Boolean(index.canPrompt) })
+    assert.deepEqual(await (await fetch(url)).json(), saved)
+    for (const suffix of ['/reminders', '/reminder/extra', '//reminder']) assert.equal((await remove(suffix)).status, 404)
+    assert.equal((await fetch(url + '/reminder')).status, 404)
+    assert.deepEqual(await reminders(), index)
+    for (let i = 0; i < 2; i++) assert.deepEqual(await (await remove('/reminder')).json(), { ok: true })
+    assert.equal((await post('notes', input)).status, 409, 'a retry cannot rearm a stopped reminder')
+    assert.deepEqual((await reminders()).reminders, [])
+    const { remindIn: stopped, ...kept } = saved.note
+    assert.deepEqual(await (await fetch(url)).json(), { note: kept })
+    assert.equal((await remove('')).status, 200)
+    assert.equal((await fetch(url)).status, 404)
+    assert.equal((await remove('/reminder')).status, 200)
+    await fetch(base + '/api/notes/' + plain.id, { method: 'DELETE', headers: noteHeaders })
+    assert.equal((await jsonLines(requestsFile)).length, calls)
+  })
+
+  await test('requested reminders work without screen or proactive access and defer during quiet hours, pauses, focus and chat', async () => {
+    const stateFile = path.join(dataDir, 'state.json')
+    const working = path.join(dataDir, 'memory', 'working.jsonl')
+    const original = await fs.readFile(stateFile, 'utf8')
+    const previousContext = await fs.readFile(working, 'utf8').catch(() => '')
+    const { config } = await (await fetch(base + '/api/settings')).json()
+    const input = { id: randomUUID(), text: 'A local thought', remindIn }
+    const context = (focus, age = 0) => fs.writeFile(working, JSON.stringify({
+      id: 'fixture', app: 'Private app', activity: 'Private screen activity', ts: new Date(Date.now() - age).toISOString(), focus,
+    }) + '\n')
+    const check = async (canPrompt) => assert.deepEqual(await reminders(), { reminders: [{ id: input.id, remindIn }], canPrompt })
+    const setQuiet = (start, end) => patch('settings', { config: { proactive: { enabled: false, quietHours: { start, end } } } })
+    try {
+      await setQuiet('00:00', '00:00')
+      await patch('screen', { enabled: false })
+      await post('notes', input)
+      await context('meeting')
+      await check(true)
+      const hour = (offset) => String((new Date().getHours() + offset) % 24).padStart(2, '0') + ':00'
+      await setQuiet(hour(23), hour(1))
+      await check(false)
+      await setQuiet('00:00', '00:00')
+      const state = JSON.parse(await fs.readFile(stateFile, 'utf8'))
+      await fs.writeFile(stateFile, JSON.stringify({ ...state, attention: { pausedUntil: new Date(Date.now() + 60000).toISOString() } }))
+      await check(false)
+      await fs.writeFile(stateFile, JSON.stringify(state))
+      await patch('screen', { enabled: true })
+      await check(false)
+      await context('deep')
+      await check(false)
+      await context('deep', 11 * 60000)
+      await check(true)
+      await patch('screen', { enabled: false })
+      const { id } = await (await post('conversations', {})).json()
+      const chat = await post('chat', { conversationId: id, userText: 'STATUS:cancelled' })
+      try { await check(false) } finally {
+        await post('chat/stop', { conversationId: id })
+        await chat.text()
+      }
+      await check(true)
+    } finally {
+      await patch('settings', { config: { proactive: { enabled: config.proactive.enabled, quietHours: config.proactive.quietHours } } })
+      await patch('screen', { enabled: config.screen.enabled })
+      await fs.writeFile(working, previousContext)
+      await fs.writeFile(stateFile, original)
+    }
+  })
+
   await test('unsent notes stay out of model requests, LAN responses, exports and memory-only resets', async () => {
     const stateFile = path.join(dataDir, 'state.json')
-    const input = { id: randomUUID(), text: 'PRIVATE_NOTE_' + randomUUID() }
+    const input = { id: randomUUID(), text: 'PRIVATE_NOTE_' + randomUUID(), remindIn }
     const { note } = await (await post('notes', input)).json()
     assert.equal(note.text, input.text)
     assert.equal((await fs.stat(stateFile)).mode & 0o777, 0o600)
     assert.deepEqual(JSON.parse(await fs.readFile(stateFile, 'utf8')).notes, [note])
     const remote = { ...noteHeaders, origin: 'https://example.invalid' }
     assert.match(await rawRequest(port, '/api/notes', '192.0.2.1:' + port), /^HTTP\/1\.1 403 /)
+    for (const suffix of ['/reminders', '/' + note.id]) {
+      assert.match(await rawRequest(port, '/api/notes' + suffix, '192.0.2.1:' + port), /^HTTP\/1\.1 403 /)
+      assert.equal((await fetch(base + '/api/notes' + suffix, { headers: remote })).status, 403)
+    }
+    const disarm = base + '/api/notes/' + note.id + '/reminder'
+    for (const headers of [remote, {}]) assert.equal((await fetch(disarm, { method: 'DELETE', headers })).status, 403)
     for (const method of ['GET', 'POST', 'DELETE']) {
       const url = base + '/api/notes' + (method === 'DELETE' ? '/' + note.id : '')
       const body = method === 'POST' ? JSON.stringify(input) : undefined
@@ -960,21 +1058,25 @@ try {
     const lanBackup = await (await fetch(base + '/api/backup', { headers: remote })).json()
     assert.equal(Object.hasOwn(lanBackup, 'notes'), false)
     assert.ok(!JSON.stringify(lanBackup).includes(input.text))
+    assert.ok(!JSON.stringify(lanBackup).includes(remindIn.bundleId))
     for (const route of ['bootstrap', 'summary', 'brief', 'diagnostics', 'storage', 'memory', 'graph', 'conversations/main/export']) {
       const response = await fetch(base + '/api/' + route)
       assert.equal(response.status, 200, route)
-      assert.ok(!(await response.text()).includes(input.text), route)
+      const body = await response.text()
+      assert.ok(!body.includes(input.text) && !body.includes(remindIn.bundleId), route)
     }
     await patch('settings', { config: { memory: { enabled: true, inject: true, extract: false } } })
     const reply = await post('chat', { conversationId: 'main', userText: 'Which private notes do you know?' })
     assert.match(await reply.text(), /"type":"done"/)
     assert.ok(!(await fs.readFile(requestsFile, 'utf8')).includes(input.text))
+    assert.ok(!(await fs.readFile(requestsFile, 'utf8')).includes(remindIn.bundleId))
     assert.equal((await post('memory/wipe', { confirm: 'WIPE', scope: 'memory' })).status, 200)
     assert.deepEqual(await listNotes(), [note])
     const wipeAll = { confirm: 'WIPE', scope: 'all' }
     const lanWipe = await fetch(base + '/api/memory/wipe', { method: 'POST', headers: remote, body: JSON.stringify(wipeAll) })
     assert.equal(lanWipe.status, 200)
     assert.deepEqual(await listNotes(), [note])
+    assert.deepEqual((await reminders()).reminders, [{ id: note.id, remindIn }])
     assert.equal((await fs.stat(stateFile)).mode & 0o777, 0o600, 'other state writes keep the file private')
 
     // Wait for the server to receive the headers, then hold the body until the reset has completed.
@@ -987,6 +1089,8 @@ try {
     response.resume()
     assert.equal(response.statusCode, 409)
     assert.deepEqual(await listNotes(), [])
+    assert.deepEqual((await reminders()).reminders, [])
+    assert.equal((await fetch(base + '/api/notes/' + note.id)).status, 404)
     assert.ok(!(await fs.readFile(stateFile, 'utf8')).includes(input.text))
     assert.ok(!logs.includes(input.text))
   })
@@ -998,6 +1102,11 @@ try {
     const session = /echo_s=([^;]+)/.exec(setup.headers.get('set-cookie') ?? '')?.[1]
     assert.ok(session, 'password setup must return a session cookie')
     assert.equal((await fetch(base + '/api/notes')).status, 401)
+    const url = base + '/api/notes/' + randomUUID()
+    assert.equal((await fetch(base + '/api/notes/reminders')).status, 401)
+    assert.equal((await fetch(url)).status, 401)
+    assert.equal((await fetch(url + '/reminder', { method: 'DELETE', headers: noteHeaders })).status, 401)
+    assert.equal((await fetch(url + '/reminder', { method: 'DELETE', headers: { cookie: 'echo_s=' + session } })).status, 403)
     assert.equal((await post('notes', { id: randomUUID(), text: 'locked' })).status, 401)
     assert.equal((await fetch(base + '/api/notes', { headers: { cookie: `echo_s=${session}` } })).status, 200)
     const authed = await fetch(`${base}/api/bootstrap`, {

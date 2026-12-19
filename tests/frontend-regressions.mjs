@@ -1092,7 +1092,10 @@ test('local notes render as text and only append to an editable draft on request
   const reads = []
   h.context.fetch = async (path, init) => {
     reads.push([path, init.method])
-    return Response.json({ notes: [{ id: crypto.randomUUID(), text }] })
+    return Response.json({ notes: [
+      { id: crypto.randomUUID(), text, remindIn: { bundleId: 'private.bundle', name: 'Safari <img> $&' } },
+      { id: crypto.randomUUID(), text: 'No reminder' },
+    ] })
   }
   h.run('S.current = "main"; S.boot = {localTools:true, config:{screen:{enabled:true}}}')
   h.context.confirm = () => false
@@ -1101,15 +1104,83 @@ test('local notes render as text and only append to an editable draft on request
   h.context.confirm = () => true
   await h.run('showNotes()')
   assert.match(list.body.innerHTML, /&lt;img/)
-  assert.doesNotMatch(list.body.innerHTML, /<img/)
+  assert.match(list.body.innerHTML, /Next time in <bdi>Safari &lt;img&gt; \$&amp;<\/bdi>/)
+  assert.equal((list.body.innerHTML.match(/data-action="stop-note-reminder"/g) ?? []).length, 1)
+  assert.doesNotMatch(list.body.innerHTML, /<img|private\.bundle/)
   h.get('#input').value = 'Existing draft'
-  const button = { dataset: { action: 'use-note' }, closest: () => ({ querySelector: () => ({ textContent: text }) }) }
+  const button = { dataset: { action: 'use-note' }, closest: () => ({ querySelector: selector => {
+    assert.equal(selector, '.note-body', 'the reminder and app name are outside the draft text')
+    return { textContent: text }
+  } }) }
   h.context.event = { target: { closest: () => button } }
   await h.run('handleAction(event)')
   assert.equal(dialog.open, false)
   assert.equal(h.storage.get('echo.draft.main'), 'Existing draft\n' + text)
   assert.equal(h.get('#input').focused, true)
   assert.deepEqual(reads, [['/api/notes', 'GET']])
+})
+
+function reminderFixture(language = 'en') {
+  const h = harness(language)
+  const dialog = h.get('#localNotes')
+  dialog.open = true
+  h.run('S.boot = {localTools:true, config:{}}')
+  const reminder = element(), useNote = element(), button = element()
+  button.dataset = { action: 'stop-note-reminder', id: crypto.randomUUID() }
+  button.isConnected = true
+  button.closest = selector => selector === '.note-reminder' ? reminder : {
+    querySelector: s => s === '[data-action="use-note"]' ? useNote : null,
+  }
+  h.document.activeElement = button
+  h.context.event = { target: { closest: () => button } }
+  return { h, dialog, button, reminder, useNote, click: () => h.run('handleAction(event)') }
+}
+
+test('stopping a local app reminder is retryable, preserves the note and returns keyboard focus to its draft action', async () => {
+  for (const language of ['en', 'zh-CN']) {
+    const { h, button, reminder, useNote, click } = reminderFixture(language)
+    const ui = h.run('noteReminderHtml({id:"test",remindIn:{name:"Safari"}})')
+    assert.match(ui, language === 'en' ? /Stop reminder/ : /取消提醒/)
+    assert.match(ui, /aria-describedby="note-reminder-test"/)
+    h.get('#noteText').value = 'Keep this unsaved note'
+    const calls = []
+    h.context.fetch = async (path, request) => {
+      calls.push([path, request.method, request.body])
+      if (calls.length === 1) return Response.json({ error: 'failed' }, { status: 503 })
+      return Response.json({ ok: true })
+    }
+    await click()
+    assert.equal(button.disabled, false)
+    assert.ok(button.focused && !reminder.removed)
+    assert.match(h.get('#noteStatus').textContent, language === 'en' ? /Couldn’t stop/ : /无法取消/)
+    await Promise.all([click(), click()])
+    const expected = ['/api/notes/' + button.dataset.id + '/reminder', 'DELETE', undefined]
+    assert.deepEqual(calls, [expected, expected])
+    assert.ok(reminder.removed && useNote.focused)
+    assert.match(h.get('#noteStatus').textContent, language === 'en' ? /still saved/ : /仍保留/)
+    assert.equal(h.get('#noteText').value, 'Keep this unsaved note')
+    assert.equal(h.storage.size, 0)
+  }
+})
+
+test('a late reminder response cannot change a closed or replaced notes dialog', async () => {
+  for (const reopen of [true, false]) {
+    const { h, button, dialog, reminder, useNote, click } = reminderFixture()
+    let finish
+    h.context.fetch = () => new Promise(resolve => { finish = resolve })
+    h.run('S.boot.localTools = false')
+    await click()
+    assert.equal(finish, undefined)
+    h.run('S.boot.localTools = true')
+    const pending = click()
+    dialog.open = reopen
+    button.isConnected = !reopen
+    h.get('#noteStatus').textContent = 'New status'
+    finish(Response.json({ ok: reopen }))
+    await pending
+    assert.equal(h.get('#noteStatus').textContent, 'New status')
+    assert.ok(!useNote.focused && !reminder.removed)
+  }
 })
 
 test('saving drafts preserves text and a separate attachment snapshot per conversation', () => {
