@@ -626,6 +626,17 @@ function clearBrief() {
   $('#briefCard')?.remove()
 }
 
+function removeReviewedDraft(id) {
+  const row = S.brief?.items.find((item) => item.kind === 'drafts')
+  if (!row?.drafts?.some((draft) => draft.id === id)) return
+  row.drafts = row.drafts.filter((draft) => draft.id !== id)
+  row.count = row.drafts.length
+  if (!row.count) S.brief.items = S.brief.items.filter((item) => item !== row)
+  if (!S.brief.items.length) return clearBrief()
+  const card = $('#briefCard')
+  if (card) card.innerHTML = briefCardHtml(S.brief)
+}
+
 function dueLabel(goal) {
   return goal.stage === 'overdue' ? '{{msg:overdue}}' : goal.stage === 'today' ? '{{msg:dueToday}}' : '{{msg:dueSoon}}'
 }
@@ -2561,10 +2572,14 @@ function preparationExpired(preparation) {
   return preparation.delivery?.status === 'expired' || preparation.delivery?.status === 'pending' && Date.parse(preparation.delivery.expiresAt) <= Date.now()
 }
 
-function canAnswerPreparation(goal, preparation) {
-  return goal?.status === 'active' && goal.preparation?.state === 'ready' && goal.preparation.artifactId === preparation.id &&
+function isCurrentPreparation(goal, preparation) {
+  return goal?.status === 'active' && goal.id === preparation.commitmentId && goal.preparation?.state === 'ready' && goal.preparation.artifactId === preparation.id &&
     !(goal.discovery && !goal.discovery.adopted && Date.parse(goal.discovery.expiresAt) <= Date.now()) &&
-    Number.isInteger(goal.revision) && goal.revision === preparation.revision && Boolean(preparation.question?.trim()) && !preparation.answer
+    Number.isInteger(goal.revision) && goal.revision === preparation.revision
+}
+
+function canAnswerPreparation(goal, preparation) {
+  return isCurrentPreparation(goal, preparation) && Boolean(preparation.question?.trim()) && !preparation.answer
 }
 
 function preparationQuestionHtml(preparation, goal) {
@@ -2596,6 +2611,7 @@ function preparationHtml(preparation, goal) {
   const checkText = Array.isArray(checks) ? checks.map((check) => typeof check === 'string' ? check : check.label || check.name || check.message || '').filter(Boolean).join('{{msg:listClause}}') : ''
   const goalStopped = ['paused', 'done', 'cancelled'].includes(preparation.goalStatus)
   const expired = preparationExpired(preparation)
+  const canReview = isCurrentPreparation(goal, preparation) && preparation.delivery?.status === 'pending' && Date.parse(preparation.delivery.expiresAt) > Date.now()
   const waiting = !goalStopped && !expired && preparation.delivery?.status === 'pending' && preparation.proactiveEnabled !== false
   const deliveryText = preparation.goalStatus === 'done' ? '{{msg:goalCompletedResultsRemainAvailableForReview}}'
     : preparation.goalStatus === 'cancelled' ? '{{msg:goalCanceledExistingResultsAreSaved}}'
@@ -2619,6 +2635,7 @@ function preparationHtml(preparation, goal) {
         <ol>${(preparation.evidence ?? []).map((item) => evidenceHtml({ ...item, discovered: preparation.goalOrigin === 'discovered' })).join('') || '<li>{{html:noSourcesAvailable}}</li>'}</ol>
       </details>
       <p class="muted small">${deliveryText}${waiting && preparation.delivery.expiresAt ? ` {{msg:reminderExpires}} ${esc(agencyTime(preparation.delivery.expiresAt))}{{msg:period}}` : ''}</p>
+      ${canReview ? `<button type="button" class="btn small" data-action="preparation-feedback" data-signal="reviewed" data-id="${esc(preparation.commitmentId)}" data-preparation-id="${esc(preparation.id)}">{{html:markReviewed}}</button>` : ''}
       <div class="outcome-actions" role="group" aria-label="{{html:rateThisResultAndItsTiming}}">${signals.map((signal) => `<button class="btn small ${signal === outcome || signal === timing ? 'selected' : 'ghost'}" data-action="preparation-feedback" data-signal="${signal}" data-id="${esc(preparation.commitmentId)}" data-preparation-id="${esc(preparation.id)}" aria-pressed="${signal === outcome || signal === timing}">${OUTCOME_LABEL[signal]}</button>`).join('')}</div>
       <p class="muted small">${outcome ? `{{msg:yourFeedback}}${esc(OUTCOME_LABEL[outcome])}` : '{{msg:outcomeUnknownSilenceDoesNotCountAs}}'}${timing && OUTCOME_LABEL[timing] ? ` {{msg:timingFeedback}}${esc(OUTCOME_LABEL[timing])}{{msg:period}}` : ''}</p>
     </div>
@@ -2718,6 +2735,10 @@ function restoreGoalActionFocus(button) {
   if (!card) return
   const controls = $$('button[data-action]', card).filter((node) => !node.disabled)
   const match = controls.find((node) => node.dataset.action === button.dataset.action && node.dataset.signal === button.dataset.signal && node.dataset.preparationId === button.dataset.preparationId)
+  if (!match && button.dataset.signal === 'reviewed') {
+    const result = $$('details[data-preparation-id]', card).find((node) => node.dataset.preparationId === button.dataset.preparationId)
+    if (result) return $('summary', result).focus()
+  }
   ;(match ?? controls[0] ?? card).focus()
 }
 
@@ -3796,7 +3817,10 @@ async function handleAction(e) {
     try {
       const feedback = await api('feedback', { method: 'POST', body: { commitmentId: id, preparationId: btn.dataset.preparationId, signal: btn.dataset.signal } })
       if (feedback.ignored) throw new Error('{{msg:theOriginalDraftIsUnavailableRefreshAnd}}')
-      toast(btn.dataset.signal === 'wrong_time' && Date.parse(feedback.pausedUntil) > Date.now() ? `{{msg:timingFeedbackSavedPausedUntil}} ${agencyTime(feedback.pausedUntil)}` : `{{msg:recorded2}}${OUTCOME_LABEL[btn.dataset.signal]}`)
+      if (btn.dataset.signal === 'reviewed') {
+        removeReviewedDraft(btn.dataset.preparationId)
+        toast('{{msg:youReviewedThisResultFurtherRemindersAre}}')
+      } else toast(btn.dataset.signal === 'wrong_time' && Date.parse(feedback.pausedUntil) > Date.now() ? `{{msg:timingFeedbackSavedPausedUntil}} ${agencyTime(feedback.pausedUntil)}` : `{{msg:recorded2}}${OUTCOME_LABEL[btn.dataset.signal]}`)
       await renderProactivePanel({ force: true })
     } finally { btn.disabled = false; restoreGoalActionFocus(btn) }
     return

@@ -634,6 +634,7 @@
   "goalCanceledExistingResultsAreSaved": "目标已取消，不再准备或提醒；结果仍保留。",
   "goalPausedResultsRemainAvailable": "目标已暂停，当前不会准备或提醒；结果仍可查看。",
   "theReminderExpiredTheResultIsAvailable": "提醒已过期，不会再推送；结果可在此查看。",
+  "markReviewed": "标为已读",
   "youReviewedThisResultFurtherRemindersAre": "你已评阅这份结果，不再另行提醒。",
   "remindersEndedCheckTheCurrentGoalAnd": "已不再安排提醒，使用前请核对最新目标与来源。",
   "proactiveRemindersAreOffYouCanView": "主动提醒已关闭；结果可在此查看。",

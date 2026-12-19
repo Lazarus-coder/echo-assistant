@@ -25,7 +25,7 @@ try {
   const { inQuietHours, checkAttention, reserveAttention, finishAttention, interventionKeys } = await import('../lib/attention.mjs')
   const { applyFeedback, posteriors, settlePending, agencyStats } = await import('../lib/agency.mjs')
   const { proactiveTick, proactiveStatus, recordUserEngagement } = await import('../lib/proactive.mjs')
-  const { createCommitment } = await import('../lib/commitments.mjs')
+  const { createCommitment, answerPreparation } = await import('../lib/commitments.mjs')
   const { ingestFrame } = await import('../lib/companion.mjs')
   const { workingContext } = await import('../lib/screen.mjs')
   const now = () => new Date().toISOString()
@@ -150,6 +150,38 @@ try {
   await proactiveTick()
   assert.equal((await readJSON(P.state)).proactive.queue.length, 0, 'an artifact reviewed in the panel is removed from queued notifications')
   assert.equal((await getConversation('main')).messages.length, beforeReviewedTick)
+
+  // Reading a queued result is separate from teaching a preference or answering a question.
+  const ready = { ...goal, watch: {}, preparation: { state: 'ready', artifactId: preparation.id } }
+  const review = { signal: 'reviewed', commitmentId: goal.id, preparationId: preparation.id }
+  for (const current of [{ ...ready, revision: 2 }, { ...ready, status: 'paused' },
+    { ...ready, preparation: { state: 'ready', artifactId: 'prep_newer' } }]) {
+    await reset({ commitments: [current], preparations: [preparation] })
+    assert.equal((await applyFeedback(review)).ignored, 'stale_preparation')
+    assert.deepEqual((await readJSON(P.state)).preparations, [preparation])
+  }
+  for (const delivery of [{ status: 'delivered' }, { status: 'pending', expiresAt: '2000-01-01' }]) {
+    await reset({ commitments: [ready], preparations: [{ ...preparation, delivery }] })
+    assert.equal((await applyFeedback(review)).ignored, 'not_pending')
+  }
+  await reset({ commitments: [ready], preparations: [{ ...preparation, question: 'Who is the audience?', trigger: 'requested' }] })
+  await screen('meeting')
+  await proactiveTick()
+  const beforeReview = await readJSON(P.state)
+  assert.equal(beforeReview.proactive.queue[0].preparationId, preparation.id)
+  assert.equal((await applyFeedback(review)).reviewed, true)
+  const afterReview = await readJSON(P.state)
+  assert.equal(afterReview.proactive.queue.length, 0)
+  assert.deepEqual(afterReview.agency, beforeReview.agency)
+  assert.deepEqual(afterReview.attention, beforeReview.attention)
+  assert.deepEqual(afterReview.commitments, beforeReview.commitments)
+  assert.equal(afterReview.preparations[0].outcome, undefined)
+  await screen('normal')
+  await proactiveTick()
+  assert.equal((await getConversation('main')).messages.length, beforeReviewedTick)
+  assert.equal(calls, 0)
+  const answered = await answerPreparation(goal.id, { preparationId: preparation.id, expectedRevision: 1, answer: 'The project team' })
+  assert.equal(answered.commitment.preparation.reason, 'answered')
 
   const loop = { id: 'loop_test', touched_at: new Date().toLocaleDateString('en-CA'), topic: 'Project proposal', why: 'User mentioned a project deadline', status: 'open', confidence: 0.8 }
   const goodDecision = { quote: 'proposal', act: true, confidence: 0.99, kind: 'follow_up', anchor_id: loop.id, evidence_ids: [loop.id], message: 'The proposal deadline is approaching; the checklist can help.', reason: 'User project evidence' }

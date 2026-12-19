@@ -1643,6 +1643,42 @@ test('expired, disabled, and reviewed results never promise a later reminder', (
   }
 })
 
+test('Mark reviewed is an explicit action for the current pending result and keeps the question open', async () => {
+  for (const [language, label] of [['en', 'Mark reviewed'], ['zh-CN', '标为已读']]) {
+    const h = harness(language)
+    const calls = []
+    h.context.sendReview = async (path, options) => { calls.push({ path, ...JSON.parse(JSON.stringify(options)) }); return { reviewed: true } }
+    h.context.reviewButton = { dataset: { action: 'preparation-feedback', signal: 'reviewed', id: 'goal-1', preparationId: 'prep-1' } }
+    h.run(`api = sendReview; renderProactivePanel = async () => {}; toast = () => {};
+      COMMITMENTS.items = [{ id: 'goal-1', status: 'active', revision: 2, preparation: { state: 'ready', artifactId: 'prep-1' } }];
+      COMMITMENTS.preparations = [{ id: 'prep-1', commitmentId: 'goal-1', revision: 2, question: 'Who is it for?',
+        delivery: { status: 'pending', expiresAt: '2099-01-01' } }];
+      S.brief = { items: [{ kind: 'drafts', count: 2, drafts: [{id: 'prep-1', title: 'One'}, {id: 'prep-2', title: 'Two'}] }] }`)
+    const view = () => h.run('commitmentHtml(COMMITMENTS.items[0], COMMITMENTS.preparations)')
+    assert.ok(view().includes('>' + label + '</button>'))
+    assert.equal(calls.length, 0)
+    const summary = element(), detail = element(), card = element()
+    detail.dataset.preparationId = 'prep-1'
+    detail.querySelector = () => summary
+    card.dataset.goalId = 'goal-1'
+    card.querySelectorAll = (selector) => selector === 'details[data-preparation-id]' ? [detail] : []
+    h.get('#commitmentList').querySelectorAll = () => [card]
+    h.run("S.panel = 'proactive'")
+    await h.run('handleAction({ target: { closest: () => reviewButton } })')
+    assert.equal(summary.focused, true)
+    assert.deepEqual(calls, [{ path: 'feedback', method: 'POST', body: { commitmentId: 'goal-1', preparationId: 'prep-1', signal: 'reviewed' } }])
+    assert.equal(h.run('S.brief.items[0].count'), 1)
+    assert.equal(h.run('S.brief.items[0].drafts[0].id'), 'prep-2')
+    for (const change of [{ revision: 1 }, { delivery: { status: 'pending', expiresAt: '2000-01-01' } },
+      { delivery: { status: 'delivered' } }, { delivery: { status: 'reviewed' } }]) {
+      h.context.change = change
+      assert.doesNotMatch(h.run('preparationHtml({...COMMITMENTS.preparations[0], ...change}, COMMITMENTS.items[0])'), /data-signal="reviewed"/)
+    }
+    h.run("COMMITMENTS.preparations[0].delivery.status = 'reviewed'")
+    assert.match(view(), /data-answer-preparation="prep-1"/)
+  }
+})
+
 test('crediting an already completed goal preserves completion evidence without a second status change', async () => {
   const h = harness()
   const calls = []

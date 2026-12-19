@@ -212,6 +212,33 @@ try {
     assert.equal((await api('conversations/main')).body.messages.length, 0)
   })
 
+  await test('reviewing a pending draft removes it from Catch up without a vote, model request or goal change', async () => {
+    const review = (patch = {}) => api('feedback', { method: 'POST', body: {
+      signal: 'reviewed', preparationId: revisedDraft.id, commitmentId: goal.id, ...patch,
+    } })
+    const drafts = async () => (await api('brief')).body.items.find(item => item.kind === 'drafts')?.drafts ?? []
+    const before = (await api('commitments')).body
+    const stats = (await api('agency')).body
+    const calls = modelRequests.length
+    assert.equal((await review({ commitmentId: null })).body.ignored, 'missing_intervention')
+    assert.equal((await review({ commitmentId: 'wrong_goal' })).body.ignored, 'mismatched_commitment')
+    assert.equal((await review({ preparationId: artifact.id })).body.ignored, 'stale_preparation')
+    assert.ok((await drafts()).some(item => item.id === revisedDraft.id))
+    const result = (await review()).body
+    assert.equal(result.reviewed, true)
+    assert.deepEqual(result.agency, stats)
+    assert.deepEqual(await drafts(), [])
+    const after = (await api('commitments')).body
+    assert.deepEqual(after.commitments, before.commitments)
+    const current = after.preparations.find(item => item.id === revisedDraft.id)
+    assert.equal(current.delivery.status, 'reviewed')
+    assert.ok(Date.parse(current.delivery.reviewedAt))
+    assert.equal(current.outcome, null)
+    assert.equal((await review()).body.duplicate, true)
+    assert.deepEqual((await api('commitments')).body, after)
+    assert.equal(modelRequests.length, calls)
+  })
+
   await test('outcome feedback requires matching identity and corrections replace the current vote', async () => {
     const mismatched = await api('feedback', { method: 'POST', body: { preparationId: artifact.id, commitmentId: 'goal_wrong', signal: 'accepted' } })
     assert.equal(mismatched.body.ignored, 'mismatched_commitment')
