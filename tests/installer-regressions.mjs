@@ -101,6 +101,25 @@ printf '%s' "$BIND_XML"`], { encoding: 'utf8', env: { PLIST: 'fixture.plist', PR
     }
   }
   console.log('✓ both installers preserve and override explicit launchd binding preferences')
+  const buildMenu = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).scripts['menubar:build']
+  for (const arch of ['x86_64', 'arm64']) {
+    // A helper compiler failure must not hide a working menu or leave an outdated executable in use.
+    const build = spawnSync('/bin/bash', ['-c', `
+uname() { printf '%s' "$ARCH"; }
+swiftc() {
+  printf '%s\\n' "$*"
+  if [[ "$*" == *NoteModel.swift* ]]; then touch build/EchoNoteModel; return 1; fi
+}
+${buildMenu}`], { cwd: sandbox, encoding: 'utf8', env: { PATH: '/bin:/usr/bin', ARCH: arch } })
+    assert.equal(build.status, 0, build.stderr)
+    const calls = build.stdout.trim().split('\n')
+    assert.equal(calls.length, arch === 'arm64' ? 2 : 1)
+    assert.match(calls[0], /-o build\/EchoBar /)
+    assert.doesNotMatch(calls[0], /NoteModel\.swift/)
+    if (arch === 'arm64') assert.match(calls[1], /-parse-as-library -target arm64-apple-macos13\.0 -o build\/EchoNoteModel menubar\/NoteModel\.swift/)
+    await assert.rejects(stat(path.join(sandbox, 'build/EchoNoteModel')), { code: 'ENOENT' })
+  }
+  console.log('✓ Intel skips the model helper and a failed optional build leaves the menu usable')
   await mkdir(path.join(target, 'bin'))
   const cli = path.join(target, 'bin', 'echo')
   await mkdir(path.join(target, 'bin/locales'))

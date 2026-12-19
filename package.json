@@ -15,7 +15,7 @@
     "test:harness": "node tests/workspace-regressions.mjs && node tests/mcp-regressions.mjs && node tests/harness-regressions.mjs && node tests/harness-api-regressions.mjs && node tests/harness-ui-regressions.mjs && node tests/tool-cancellation-regressions.mjs",
     "test:relationships": "node tests/relationship-regressions.mjs && node tests/relationship-api-regressions.mjs && node tests/relationship-background-regressions.mjs && node tests/relationship-ui-regressions.mjs",
     "test:proactive": "node tests/proactive-ranking-regressions.mjs && node tests/discovery-regressions.mjs && node tests/commitment-research-regressions.mjs && node tests/research-regressions.mjs && node tests/research-api-regressions.mjs && node tests/follow-up-read-regressions.mjs && node tests/proactive-ui-regressions.mjs && node tests/attention-timing-regressions.mjs",
-    "menubar:build": "mkdir -p build && swiftc -O -o build/EchoBar menubar/main.swift menubar/EchoBar.swift menubar/CompanionOverlay.swift menubar/ReturnNotes.swift",
+    "menubar:build": "mkdir -p build && swiftc -O -o build/EchoBar menubar/main.swift menubar/EchoBar.swift menubar/CompanionOverlay.swift menubar/ReturnNotes.swift && if [ \"$(uname -m)\" = arm64 ]; then swiftc -O -parse-as-library -target arm64-apple-macos13.0 -o build/EchoNoteModel menubar/NoteModel.swift || rm -f build/EchoNoteModel; fi",
     "install:daemon": "./install.sh",
     "package": "bash scripts/package.sh"
   },

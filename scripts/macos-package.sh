@@ -57,8 +57,11 @@ iconutil -c icns -o "$ROOT/build/Echo.icns" "$ROOT/build/icons/Echo.iconset" 2>/
 
 # 2) 组装 Echo.app
 APP="$STAGE/Echo.app"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers"
 cp "$ROOT/build/EchoBar" "$APP/Contents/MacOS/EchoBar"
+# The universal menu bar also runs on Intel. Only Apple silicon uses the on-device model.
+swiftc -O -parse-as-library -target arm64-apple-macos13.0 -o "$APP/Contents/Helpers/EchoNoteModel" menubar/NoteModel.swift
+codesign --force --sign - --identifier com.echoassistant.notemodel "$APP/Contents/Helpers/EchoNoteModel"
 [ -f "$ROOT/build/Echo.icns" ] && cp "$ROOT/build/Echo.icns" "$APP/Contents/Resources/Echo.icns"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -83,8 +86,8 @@ PLIST
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 plutil -lint "$APP/Contents/Info.plist" >/dev/null || die "$(msg plist_invalid)"
 # ad-hoc 签名：固定 bundle id + 固定路径，让"屏幕录制"授权尽量一次生效（未签名的裸二进制每次重编都会被当成新 App）
-codesign --force --deep --sign - --identifier com.echoassistant.menubar "$APP" >/dev/null 2>&1 || true
-codesign -dv "$APP" 2>&1 | grep -q 'adhoc' && ok "$(msg signed)" || info "$(msg unsigned)"
+codesign --force --sign - --identifier com.echoassistant.menubar "$APP" >/dev/null 2>&1 || true
+codesign --verify --deep --strict "$APP" && ok "$(msg signed)" || info "$(msg unsigned)"
 ok "$(msg assembled "$(du -sh "$APP" | awk '{print $1}')")"
 
 # 3) 仅打包已提交的程序文件，排除目录内未跟踪的本机文件。
@@ -135,7 +138,7 @@ if [ "$VERIFY" = "1" ]; then
     tail -20 "$INSTALL_TEST_ROOT/install.log"
     die "$(msg test_install_failed)"
   fi
-  [ -f "$INST/server.mjs" ] && [ -f "$INST/package-lock.json" ] && [ -d "$INST/node_modules/@modelcontextprotocol/sdk" ] && [ -f "$INST/Echo.app/Contents/MacOS/EchoBar" ] && [ -x "$INST/bin/echo" ] || die "$(msg missing_files)"
+  [ -f "$INST/server.mjs" ] && [ -f "$INST/package-lock.json" ] && [ -d "$INST/node_modules/@modelcontextprotocol/sdk" ] && [ -f "$INST/Echo.app/Contents/MacOS/EchoBar" ] && [ -x "$INST/Echo.app/Contents/Helpers/EchoNoteModel" ] && [ -x "$INST/bin/echo" ] || die "$(msg missing_files)"
   ok "$(msg required_files)"
 
   info "$(msg test_copy)"
