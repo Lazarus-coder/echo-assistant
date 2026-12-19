@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { promises as fs } from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
@@ -828,12 +830,121 @@ try {
     }
   })
 
+  const listNotes = async () => {
+    const response = await fetch(base + '/api/notes')
+    assert.equal(response.status, 200)
+    assert.equal(response.headers.get('cache-control'), 'no-store')
+    return (await response.json()).notes
+  }
+  const noteHeaders = { 'x-echo-request': 'echo', 'content-type': 'application/json' }
+  await test('local notes use trimmed UTF-16 bounds, replay concurrent saves and never evict an older note', async () => {
+    const calls = (await jsonLines(requestsFile)).length
+    assert.deepEqual(await listNotes(), [])
+    const id = randomUUID()
+    const text = '🌱'.repeat(2000)
+    const oversized = await post('notes', { id, text: ' '.repeat(32 * 1024) + 'a' })
+    assert.equal(oversized.status, 413)
+    assert.equal((await oversized.json()).error, 'invalid_note')
+    for (const input of [{ text }, { id: 'bad-id', text }, { id, text: 42 }, { id, text: '  \n' }, { id, text: text + 'x' }]) {
+      const error = await post('notes', input)
+      assert.equal(error.status, 400)
+      assert.equal((await error.json()).error, 'invalid_note')
+    }
+    const save = async (input) => {
+      const response = await post('notes', input)
+      assert.equal(response.status, 200)
+      return (await response.json()).note
+    }
+    const [first, replay] = await Promise.all([save({ id, text: ' ' + text }), save({ id, text })])
+    assert.deepEqual(replay, first)
+    assert.deepEqual(first, { id, text, createdAt: new Date(first.createdAt).toISOString() })
+    assert.equal((await post('notes', { id, text: 'changed' })).status, 409)
+    const second = await save({ id: randomUUID(), text: ' second\nline\n' })
+    assert.equal(second.text, 'second\nline')
+    assert.deepEqual(await listNotes(), [second, first])
+    for (let i = 0; i < 2; i++) {
+      const removed = await fetch(base + '/api/notes/' + second.id, { method: 'DELETE', headers: noteHeaders })
+      assert.deepEqual(await removed.json(), { ok: true })
+      assert.deepEqual(await listNotes(), [first])
+    }
+    for (let i = 0; i < 98; i++) await save({ id: randomUUID(), text: 'fixture ' + i })
+    const last = await Promise.all(['a', 'b'].map(text => post('notes', { id: randomUUID(), text })))
+    assert.deepEqual(last.map(r => r.status).sort(), [200, 409])
+    const full = await last.find(r => r.status === 409).json()
+    assert.equal(full.error, 'notes_full')
+    assert.ok(full.message)
+    assert.deepEqual(await save({ id, text }), first, 'retries still succeed when full')
+    const all = await listNotes()
+    assert.equal(all.length, 100)
+    assert.deepEqual(all.at(-1), first)
+    assert.equal((await jsonLines(requestsFile)).length, calls)
+    assert.equal((await post('memory/wipe', { confirm: 'WIPE', scope: 'all' })).status, 200)
+    assert.deepEqual(await listNotes(), [])
+  })
+
+  await test('unsent notes stay out of model requests, LAN responses, exports and memory-only resets', async () => {
+    const stateFile = path.join(dataDir, 'state.json')
+    const input = { id: randomUUID(), text: 'PRIVATE_NOTE_' + randomUUID() }
+    const { note } = await (await post('notes', input)).json()
+    assert.equal(note.text, input.text)
+    assert.equal((await fs.stat(stateFile)).mode & 0o777, 0o600)
+    assert.deepEqual(JSON.parse(await fs.readFile(stateFile, 'utf8')).notes, [note])
+    const remote = { ...noteHeaders, origin: 'https://example.invalid' }
+    assert.match(await rawRequest(port, '/api/notes', '192.0.2.1:' + port), /^HTTP\/1\.1 403 /)
+    for (const method of ['GET', 'POST', 'DELETE']) {
+      const url = base + '/api/notes' + (method === 'DELETE' ? '/' + note.id : '')
+      const body = method === 'POST' ? JSON.stringify(input) : undefined
+      const denied = await fetch(url, { method, headers: remote, body })
+      assert.equal(denied.status, 403)
+      assert.equal((await denied.json()).error, 'local_tools_only')
+      if (method !== 'GET') assert.equal((await fetch(url, { method, body })).status, 403, 'missing CSRF header')
+    }
+    const backup = await fetch(base + '/api/backup')
+    assert.equal(backup.headers.get('cache-control'), 'no-store')
+    assert.deepEqual((await backup.json()).notes, [note])
+    const lanBackup = await (await fetch(base + '/api/backup', { headers: remote })).json()
+    assert.equal(Object.hasOwn(lanBackup, 'notes'), false)
+    assert.ok(!JSON.stringify(lanBackup).includes(input.text))
+    for (const route of ['bootstrap', 'summary', 'brief', 'diagnostics', 'storage', 'memory', 'graph', 'conversations/main/export']) {
+      const response = await fetch(base + '/api/' + route)
+      assert.equal(response.status, 200, route)
+      assert.ok(!(await response.text()).includes(input.text), route)
+    }
+    await patch('settings', { config: { memory: { enabled: true, inject: true, extract: false } } })
+    const reply = await post('chat', { conversationId: 'main', userText: 'Which private notes do you know?' })
+    assert.match(await reply.text(), /"type":"done"/)
+    assert.ok(!(await fs.readFile(requestsFile, 'utf8')).includes(input.text))
+    assert.equal((await post('memory/wipe', { confirm: 'WIPE', scope: 'memory' })).status, 200)
+    assert.deepEqual(await listNotes(), [note])
+    const wipeAll = { confirm: 'WIPE', scope: 'all' }
+    const lanWipe = await fetch(base + '/api/memory/wipe', { method: 'POST', headers: remote, body: JSON.stringify(wipeAll) })
+    assert.equal(lanWipe.status, 200)
+    assert.deepEqual(await listNotes(), [note])
+    assert.equal((await fs.stat(stateFile)).mode & 0o777, 0o600, 'other state writes keep the file private')
+
+    // Wait for the server to receive the headers, then hold the body until the reset has completed.
+    const delayed = http.request(base + '/api/notes', { method: 'POST', headers: { ...noteHeaders, expect: '100-continue' } })
+    delayed.flushHeaders()
+    await once(delayed, 'continue')
+    assert.equal((await post('memory/wipe', wipeAll)).status, 200)
+    delayed.end(JSON.stringify(input))
+    const [response] = await once(delayed, 'response')
+    response.resume()
+    assert.equal(response.statusCode, 409)
+    assert.deepEqual(await listNotes(), [])
+    assert.ok(!(await fs.readFile(stateFile, 'utf8')).includes(input.text))
+    assert.ok(!logs.includes(input.text))
+  })
+
   await test('setting a wizard password enables login and keeps the current browser signed in with malformed foreign cookies', async () => {
     const setup = await post('onboarding/complete', { password: 'correct horse battery' })
     assert.equal(setup.status, 200)
     assert.deepEqual((await setup.json()).config.auth, { required: true, passwordSet: true })
     const session = /echo_s=([^;]+)/.exec(setup.headers.get('set-cookie') ?? '')?.[1]
     assert.ok(session, 'password setup must return a session cookie')
+    assert.equal((await fetch(base + '/api/notes')).status, 401)
+    assert.equal((await post('notes', { id: randomUUID(), text: 'locked' })).status, 401)
+    assert.equal((await fetch(base + '/api/notes', { headers: { cookie: `echo_s=${session}` } })).status, 200)
     const authed = await fetch(`${base}/api/bootstrap`, {
       headers: { cookie: `echo_s=${session}; x=%` },
       signal: AbortSignal.timeout(5000),

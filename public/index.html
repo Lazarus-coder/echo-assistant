@@ -115,6 +115,9 @@
                 <svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></svg>
               </button>
               <div class="popover" popover id="composerTools" role="group" aria-label="{{html:messageTools}}">
+                <button type="button" data-action="notes" aria-haspopup="dialog" aria-controls="localNotes" hidden>
+                  <svg viewBox="0 0 24 24" class="i"><path d="M14 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v9l-7 7Zm0 0v-5a2 2 0 0 1 2-2h5M8 8h8m-8 4h3"/></svg>{{html:localNotes}}
+                </button>
                 <button type="button" data-action="attach" title="{{html:addAnImageOrPasteOrDrop}}">
                   <svg viewBox="0 0 24 24" class="i"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="m4 18 5-5 3 3 4-5 5 6"/></svg>{{html:attachImage}}
                 </button>
@@ -146,6 +149,22 @@
         </div>
       </main>
 
+      <dialog id="localNotes" aria-labelledby="notesTitle">
+        <form method="dialog" class="row">
+          <h2 id="notesTitle">{{html:localNotes}}</h2>
+          <button class="icon-btn right" aria-label="{{html:close}}">
+            <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
+          </button>
+        </form>
+        <form id="noteForm" class="composer">
+          <textarea id="noteText" rows="2" aria-label="{{html:newNote}}" placeholder="{{html:newNote}}" spellcheck="false" autocomplete="off" autofocus></textarea>
+          <div class="row">
+            <span id="noteStatus" class="muted small" role="status">{{html:notePrivacy}}</span>
+            <button class="btn primary small right" id="saveNote" disabled>{{html:save}}</button>
+          </div>
+        </form>
+        <div id="noteList"></div>
+      </dialog>
       <dialog id="catchUp" aria-labelledby="catchUpTitle">
         <form method="dialog" class="row">
           <h2 id="catchUpTitle">{{html:catchUp}}</h2>

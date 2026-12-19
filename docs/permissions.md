@@ -19,6 +19,14 @@ A profile that names a custom key variable uses that variable exclusively. The w
 | image generation (`image_gen`) | a model id that generates images; leave it empty to disable the tool |
 | hosted search (`gateway` provider) | an endpoint that implements the Responses API with `web_search` (for example, Alibaba Cloud Model Studio) |
 
+### Quick Note in source builds
+
+Press **⌥⌘E** or choose **Quick Note** in the menu bar. If another app owns the shortcut, use the menu. **⌘Return** saves to the running Echo service on this Mac. **Escape** hides the window and keeps unsaved text until EchoBar quits. Echo registers only this shortcut. It does not monitor other keystrokes or read the clipboard in the background.
+
+Open **+ → Notes on this Mac** to save, review or delete notes. A profile holds 100 notes of up to 4,000 UTF-16 units each. The notes API and backups containing notes require a local connection on the host Mac. Notes are plain text in the owner-only profile state file. Saving a note makes no model call. Memory and background research do not read this list. **Add to draft** copies the text into the browser’s normal chat draft. Sending or refining that draft shares it with your selected model. Deleting a note leaves independent copies in drafts, chats and backups. A full reset on the host clears notes. A memory-only reset keeps them.
+
+EchoBar skips screen and companion captures while the native Quick Note window is visible and discards overlapping captures. The browser view is an ordinary web page. If screen capture is enabled, pause it before viewing sensitive notes.
+
 ## 2. Screen Recording — only if you enable screen awareness
 
 Screen awareness is **off by default**; the `light`/`standard` memory profiles keep it off, and only the `deep` profile turns it on.

@@ -1014,6 +1014,73 @@ test('suggestions become editable drafts without submitting or discarding existi
   }
 })
 
+test('Mac notes save without a provider, retry the same note, and never submit a chat', async () => {
+  const h = harness('en')
+  const input = h.get('#noteText')
+  h.get('#localNotes').open = false
+  const submit = () => h.get('#noteForm').dispatch('submit', { preventDefault() {} })
+  const calls = []
+  h.context.crypto = crypto
+  h.context.fetch = async (url, init) => {
+    const body = JSON.parse(init.body)
+    calls.push({ url, body })
+    if (calls.length === 1) throw new Error('Response lost')
+    return Response.json({ note: body })
+  }
+  h.run('S.boot = {localTools:false,config:{}}; updateComposer()')
+  input.value = '  Private draft  '
+  await submit()
+  assert.equal(calls.length, 0)
+  assert.equal(h.get('[data-action="notes"]').hidden, true)
+  h.run('S.boot.localTools = true; updateComposer()')
+  assert.equal(h.get('[data-action="notes"]').hidden, false)
+  await submit()
+  assert.equal(input.value, '  Private draft  ')
+  assert.equal(h.get('#saveNote').disabled, false)
+  await Promise.all([submit(), submit()])
+  assert.equal(input.value, '')
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0].url, '/api/notes')
+  assert.equal(calls[0].body.text, 'Private draft')
+  assert.deepEqual(calls[1], calls[0])
+  assert.equal(h.storage.size, 0)
+  input.value = 'x'.repeat(4001)
+  await input.dispatch('input', { target: input })
+  await submit()
+  assert.equal(calls.length, 2)
+})
+
+test('local notes render as text and only append to an editable draft on request', async () => {
+  const h = harness('en')
+  const dialog = h.get('#localNotes')
+  dialog.showModal = () => { dialog.open = true }
+  dialog.close = () => { dialog.open = false }
+  const list = h.get('#noteList')
+  list.replaceChildren = node => { list.body = node }
+  const text = '<img onerror=alert(1)>\nNext line'
+  const reads = []
+  h.context.fetch = async (path, init) => {
+    reads.push([path, init.method])
+    return Response.json({ notes: [{ id: crypto.randomUUID(), text }] })
+  }
+  h.run('S.current = "main"; S.boot = {localTools:true, config:{screen:{enabled:true}}}')
+  h.context.confirm = () => false
+  await h.run('showNotes()')
+  assert.deepEqual(reads, [])
+  h.context.confirm = () => true
+  await h.run('showNotes()')
+  assert.match(list.body.innerHTML, /&lt;img/)
+  assert.doesNotMatch(list.body.innerHTML, /<img/)
+  h.get('#input').value = 'Existing draft'
+  const button = { dataset: { action: 'use-note' }, closest: () => ({ querySelector: () => ({ textContent: text }) }) }
+  h.context.event = { target: { closest: () => button } }
+  await h.run('handleAction(event)')
+  assert.equal(dialog.open, false)
+  assert.equal(h.storage.get('echo.draft.main'), 'Existing draft\n' + text)
+  assert.equal(h.get('#input').focused, true)
+  assert.deepEqual(reads, [['/api/notes', 'GET']])
+})
+
 test('saving drafts preserves text and a separate attachment snapshot per conversation', () => {
   const h = harness()
   h.run(`S.current = "first";

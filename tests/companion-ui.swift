@@ -21,6 +21,31 @@ private final class BubblePollFixture: URLProtocol {
     override func stopLoading() {}
 }
 
+private final class NoteFixture: URLProtocol {
+    static var attempts = [[String: String]]()
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        precondition(request.url?.absoluteString == "http://127.0.0.1:1/api/notes" && request.httpMethod == "POST")
+        precondition(request.value(forHTTPHeaderField: "x-echo-local") == "native-test-token")
+        precondition(request.value(forHTTPHeaderField: "x-echo-request") == "echo")
+        let stream = request.httpBodyStream ?? InputStream(data: request.httpBody ?? Data())
+        stream.open()
+        defer { stream.close() }
+        var note = try! JSONSerialization.jsonObject(with: stream) as! [String: String]
+        precondition(note.count == 2 && UUID(uuidString: note["id"]!) != nil)
+        Self.attempts.append(note)
+        note["createdAt"] = Date().ISO8601Format()
+        let success = Self.attempts.count == 2
+        let result: [String: Any] = success ? ["note": note] : ["error": "notes_full"]
+        let response = HTTPURLResponse(url: request.url!, statusCode: success ? 200 : 409, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: result))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
 @main
 struct CompanionUITest {
     static func main() throws {
@@ -64,6 +89,54 @@ struct CompanionUITest {
         controller.applyProfileLanguage(["ok": true, "language": "en"])
         precondition(humanAge(nil) == "Never")
         precondition(menuText("Recent: %@", "原文 100%") == "Recent: 原文 100%")
+        precondition(URLProtocol.registerClass(NoteFixture.self))
+        let generation = controller.captureGeneration
+        controller.quickNote()
+        let panel = controller.notePanel!
+        precondition(panel.isVisible && panel.firstResponder === panel.editor && panel.title == "Quick Note")
+        precondition(!controller.canShareCapture(controller.captureGeneration))
+        func key(_ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                             windowNumber: panel.windowNumber, context: nil, characters: characters,
+                             charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
+        }
+        panel.editor.insertText("  A private note", replacementRange: NSRange(location: 0, length: 0))
+        panel.editor.keyDown(with: key("\r", code: 36))
+        precondition(panel.editor.string == "  A private note\n" && NoteFixture.attempts.isEmpty)
+        panel.editor.insertText("第二行🌱  ", replacementRange: panel.editor.selectedRange())
+        panel.editor.keyDown(with: key("\u{1B}", code: 53))
+        precondition(!panel.isVisible && !controller.canShareCapture(generation))
+        precondition(controller.canShareCapture(controller.captureGeneration))
+        controller.quickNote()
+        precondition(controller.notePanel === panel && panel.editor.string.hasPrefix("  A private"))
+        controller.applyProfileLanguage(["ok": true, "language": "zh-CN"])
+        precondition(panel.title == "随手记" && panel.saveButton.isEnabled)
+        func waitForSave() {
+            let deadline = Date().addingTimeInterval(3)
+            while !panel.editor.isEditable && Date() < deadline {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+            }
+            precondition(panel.editor.isEditable)
+        }
+        precondition(panel.performKeyEquivalent(with: key("\r", code: 36, modifiers: .command)))
+        panel.saveNote()
+        waitForSave()
+        precondition(panel.isVisible && panel.editor.string.hasPrefix("  A private") && panel.status.stringValue.contains("已满"))
+        precondition(NoteFixture.attempts.count == 1 && NoteFixture.attempts[0]["text"] == "A private note\n第二行🌱")
+        panel.saveNote()
+        waitForSave()
+        precondition(NoteFixture.attempts.count == 2 && NoteFixture.attempts[0] == NoteFixture.attempts[1])
+        precondition(!panel.isVisible && panel.editor.string.isEmpty && !panel.saveButton.isEnabled)
+        panel.editor.string = String(repeating: "🌱", count: 2000)
+        panel.editor.didChangeText()
+        precondition(panel.saveButton.isEnabled)
+        panel.editor.string += "x"
+        panel.editor.didChangeText()
+        precondition(!panel.saveButton.isEnabled)
+        panel.saveNote()
+        precondition(panel.editor.isEditable && NoteFixture.attempts.count == 2)
+        controller.applyProfileLanguage(["ok": true, "language": "en"])
+        URLProtocol.unregisterClass(NoteFixture.self)
         let token = "test-'\"\\\n</script>😀"
         let authScript = OverlayController.miniAuthScript(origin: "http://127.0.0.1:8787", token: token)!
         for (origin, pathname, allowed) in [
@@ -137,6 +210,6 @@ struct CompanionUITest {
         precondition(expires == 1, "A card must resume auto-hide after the pointer leaves")
         hovered.expire()
         precondition(expires == 1, "An expired card must not send duplicate feedback")
-        print("Companion UI regressions passed: native polling route, screen and companion cadence, scoped credentials, HTTP(S) links, bubble lifecycle and hover.")
+        print("Companion UI regressions passed, including Quick Note shortcuts, safe retries and screen privacy.")
     }
 }

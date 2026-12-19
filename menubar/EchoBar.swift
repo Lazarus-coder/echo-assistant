@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import Foundation
 import Vision
 
@@ -178,8 +179,7 @@ func jpegBase64(_ image: NSImage, maxEdge: CGFloat = 1280, quality: CGFloat = 0.
     return data.base64EncodedString()
 }
 
-func request(_ path: String, query: [URLQueryItem] = [], method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 20,
-             completion: @escaping ([String: Any]?) -> Void) {
+private func localRequest(_ path: String, query: [URLQueryItem] = [], method: String, body: [String: Any]?, timeout: TimeInterval) -> URLRequest {
     let endpoint = base.appendingPathComponent("api/" + path)
     var req = URLRequest(url: query.isEmpty ? endpoint : endpoint.appending(queryItems: query))
     req.httpMethod = method
@@ -190,11 +190,159 @@ func request(_ path: String, query: [URLQueryItem] = [], method: String = "GET",
         req.setValue("echo", forHTTPHeaderField: "x-echo-request")
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
     }
+    return req
+}
+
+func request(_ path: String, query: [URLQueryItem] = [], method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 20,
+             completion: @escaping ([String: Any]?) -> Void) {
+    let req = localRequest(path, query: query, method: method, body: body, timeout: timeout)
     URLSession.shared.dataTask(with: req) { data, _, _ in
         var json: [String: Any]?
         if let data { json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] }
         DispatchQueue.main.async { completion(json) }
     }.resume()
+}
+
+private final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+final class QuickNotePanel: NSPanel, NSTextViewDelegate {
+    let editor = NSTextView()
+    let saveButton = NSButton()
+    let status = NSTextField(labelWithString: "")
+    private let notesButton = NSButton()
+    private var pending: (id: String, text: String)?
+    private var failure: String?
+    private var text: String { editor.string.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    init() {
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 470, height: 190),
+                   styleMask: [.titled, .closable, .nonactivatingPanel], backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        isRestorable = false
+        isFloatingPanel = true
+        hidesOnDeactivate = false
+        collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        animationBehavior = .none
+        let scroll = NSScrollView(frame: NSRect(x: 16, y: 52, width: 438, height: 126))
+        scroll.hasVerticalScroller = true
+        scroll.wantsLayer = true
+        scroll.layer?.cornerRadius = 8
+        editor.frame = scroll.contentView.bounds
+        editor.isRichText = false
+        editor.allowsUndo = true
+        editor.isAutomaticQuoteSubstitutionEnabled = false
+        editor.isAutomaticDashSubstitutionEnabled = false
+        editor.font = .systemFont(ofSize: 15)
+        editor.textContainerInset = NSSize(width: 8, height: 10)
+        editor.autoresizingMask = [.width]
+        editor.isVerticallyResizable = true
+        editor.textContainer?.widthTracksTextView = true
+        editor.delegate = self
+        scroll.documentView = editor
+        notesButton.target = self
+        notesButton.action = #selector(openNotes)
+        notesButton.isBordered = false
+        notesButton.contentTintColor = .linkColor
+        saveButton.target = self
+        saveButton.action = #selector(saveNote)
+        saveButton.bezelStyle = .rounded
+        saveButton.keyEquivalent = "\r"
+        saveButton.keyEquivalentModifierMask = .command
+        saveButton.bezelColor = .controlAccentColor
+        status.font = .systemFont(ofSize: 12)
+        for view in [scroll, notesButton, status, saveButton] { contentView?.addSubview(view) }
+        updateLanguage()
+    }
+
+    func updateLanguage() {
+        title = menuText("Quick Note")
+        editor.setAccessibilityLabel(title)
+        notesButton.title = menuText("Notes on this Mac")
+        saveButton.title = menuText("Save  ⌘↩")
+        notesButton.sizeToFit()
+        notesButton.setFrameOrigin(NSPoint(x: 16, y: 13))
+        saveButton.sizeToFit()
+        saveButton.setFrameOrigin(NSPoint(x: 460 - saveButton.frame.width, y: 9))
+        updateStatus()
+    }
+
+    func textDidChange(_ notification: Notification) {
+        failure = nil
+        updateStatus()
+    }
+
+    private func updateStatus() {
+        let length = text.utf16.count
+        saveButton.isEnabled = editor.isEditable && (1...4000).contains(length)
+        let error = length > 4000 ? "Limit of 4,000 characters" : failure
+        status.stringValue = menuText(editor.isEditable ? (error ?? "No model call") : "Saving…")
+        status.textColor = error == nil ? .secondaryLabelColor : .systemRed
+        status.sizeToFit()
+        status.setFrameOrigin(NSPoint(x: notesButton.frame.maxX + 14, y: round(saveButton.frame.midY - status.frame.height / 2)))
+    }
+
+    override func cancelOperation(_ sender: Any?) { orderOut(nil) }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // The menu-bar app has no Edit menu to handle standard text shortcuts.
+        if editor.isEditable && event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
+            switch event.charactersIgnoringModifiers {
+            case "a": editor.selectAll(nil)
+            case "c": editor.copy(nil)
+            case "x": editor.cut(nil)
+            case "v": editor.paste(nil)
+            case "z": editor.undoManager?.undo()
+            default: return super.performKeyEquivalent(with: event)
+            }
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    @objc private func openNotes() {
+        orderOut(nil)
+        NSWorkspace.shared.open(base.appending(queryItems: [URLQueryItem(name: "notes", value: "1")]))
+    }
+
+    @objc func saveNote() {
+        let value = text
+        guard editor.isEditable, !editor.hasMarkedText(), (1...4000).contains(value.utf16.count) else { return }
+        let id = pending.flatMap { $0.text == value ? $0.id : nil } ?? UUID().uuidString.lowercased()
+        pending = (id, value)
+        failure = nil
+        editor.isEditable = false
+        updateStatus()
+        let req = localRequest("notes", method: "POST", body: ["id": id, "text": value], timeout: 8)
+        Task {
+            defer {
+                if pending != nil && failure == nil { failure = "Save unconfirmed. Retry." }
+                editor.isEditable = true
+                updateStatus()
+            }
+            guard req.value(forHTTPHeaderField: "x-echo-local")?.isEmpty == false,
+                  let (data, response) = try? await URLSession.shared.data(for: req, delegate: NoRedirect()),
+                  let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                  let note = result["note"] as? [String: Any], note["id"] as? String == id,
+                  note["text"] as? String == value, note["createdAt"] is String else {
+                switch result["error"] as? String {
+                case "notes_full": failure = "Notes full. Delete a note."
+                case "invalid_note": failure = "Check the note and retry."
+                default: break
+                }
+                return
+            }
+            pending = nil
+            editor.string = ""
+            editor.undoManager?.removeAllActions()
+            orderOut(nil)
+        }
+    }
 }
 
 func glyph(unread: Int) -> NSImage {
@@ -244,6 +392,8 @@ func humanAge(_ iso: String?) -> String {
     return menuText("%@ d ago", mins / (60 * 24))
 }
 
+private let quickNoteKey = EventHotKeyID(signature: 0x4543484F, id: 1) // ECHO
+
 final class Controller: NSObject, NSApplicationDelegate {
     var item: NSStatusItem!
     var summary = Summary(nil)
@@ -252,6 +402,47 @@ final class Controller: NSObject, NSApplicationDelegate {
     var capturing = false
     var lastScreenCaptureAt = Date.distantPast
     var lastCompanionCaptureAt = Date.distantPast
+    private var noteHotKey: EventHotKeyRef?
+    private var noteHandler: EventHandlerRef?
+    private(set) var notePanel: QuickNotePanel?
+    private(set) var captureGeneration = 0
+
+    @objc func quickNote() {
+        captureGeneration &+= 1
+        if notePanel == nil { notePanel = QuickNotePanel() }
+        guard let panel = notePanel else { return }
+        if !panel.isVisible { panel.center() }
+        panel.makeKeyAndOrderFront(nil)
+        panel.makeFirstResponder(panel.editor)
+    }
+
+    private func registerNoteShortcut() {
+        let target = GetApplicationEventTarget()
+        var pressed = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        guard InstallEventHandler(target, { _, event, _ in
+            var key = EventHotKeyID()
+            guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                                    nil, MemoryLayout<EventHotKeyID>.size, nil, &key) == noErr,
+                  key.signature == quickNoteKey.signature, key.id == quickNoteKey.id else { return OSStatus(eventNotHandledErr) }
+            (NSApp.delegate as? Controller)?.quickNote()
+            return noErr
+        }, 1, &pressed, nil, &noteHandler) == noErr else { return }
+        if RegisterEventHotKey(UInt32(kVK_ANSI_E), UInt32(cmdKey | optionKey), quickNoteKey,
+                               target, OptionBits(kEventHotKeyExclusive), &noteHotKey) != noErr {
+            RemoveEventHandler(noteHandler)
+            noteHandler = nil
+            noteHotKey = nil
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let noteHotKey { UnregisterEventHotKey(noteHotKey) }
+        if let noteHandler { RemoveEventHandler(noteHandler) }
+    }
+
+    func canShareCapture(_ generation: Int) -> Bool {
+        generation == captureGeneration && notePanel?.isVisible != true
+    }
 
     func recordCaptureIfDue(companion: Bool, force: Bool, now: Date = Date()) -> Bool {
         let interval = companion ? summary.companionInterval : summary.screenInterval * 60
@@ -263,6 +454,8 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     /** Capture on demand and remove temporary images after OCR. */
     func maybeCapture(force: Bool, companion: Bool = false) {
+        let generation = captureGeneration
+        guard canShareCapture(generation) else { return }
         if companion {
             guard summary.ok, summary.companionOn, !summary.companionPaused, !capturing else { return }
         } else {
@@ -304,13 +497,16 @@ final class Controller: NSObject, NSApplicationDelegate {
                 if !companion, mode == "image", let b64 = jpegBase64(img) { body["image"] = "data:image/jpeg;base64," + b64 }
             }
             let endpoint = companion ? "companion/frame" : "screen"
-            request(endpoint, method: "POST", body: body, timeout: 240) { json in
-                DispatchQueue.main.async {
-                    self?.capturing = false
+            // A note may have opened and closed while screencapture or OCR was running.
+            DispatchQueue.main.async { [weak self, body] in
+                guard let self else { return }
+                guard self.canShareCapture(generation) else { self.capturing = false; return }
+                request(endpoint, method: "POST", body: body, timeout: 240) { json in
+                    self.capturing = false
                     let skipped = (json?["skipped"] as? String)?.components(separatedBy: ":").first
                     let hasBubble = json?["bubble"] is [String: Any]
                     print("[capture:\(endpoint)] ok=\(ok) skipped=\(skipped ?? "-") bubble=\(hasBubble)")
-                    if force || hasBubble { self?.refresh() }
+                    if force || hasBubble { self.refresh() }
                 }
             }
         }
@@ -320,6 +516,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = glyph(unread: 0)
         item.button?.toolTip = menuText("Echo · Local chat")
+        registerNoteShortcut()
         rebuildMenu()
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in self?.refresh() }
@@ -337,6 +534,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         guard json?["ok"] as? Bool == true, let language = json?["language"] as? String,
               ["en", "zh-CN"].contains(language), language != menuLanguage else { return }
         menuLanguage = language
+        notePanel?.updateLanguage()
         overlay.updateLanguage()
     }
 
@@ -412,6 +610,9 @@ final class Controller: NSObject, NSApplicationDelegate {
         let header = NSMenuItem(title: s.ok ? menuText("Echo · Running") : menuText("Echo · Offline"), action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
+        let note = mk(menuText("Quick Note"), #selector(quickNote), key: noteHotKey == nil ? "" : "e")
+        note.keyEquivalentModifierMask = [.command, .option]
+        menu.addItem(note)
 
         if s.ok {
             let info = NSMenuItem(
@@ -599,6 +800,15 @@ private let menuChinese = [
     "Companion": "伴随",
     "Echo · Running": "Echo · 运行中",
     "Echo · Offline": "Echo · 未运行",
+    "Quick Note": "随手记",
+    "Notes on this Mac": "本机随手记",
+    "Save  ⌘↩": "保存  ⌘↩",
+    "No model call": "仅存本机，不调用模型",
+    "Saving…": "正在保存…",
+    "Limit of 4,000 characters": "最多 4,000 个字符",
+    "Save unconfirmed. Retry.": "无法确认是否保存，请重试。",
+    "Notes full. Delete a note.": "随手记已满，请先删除一条。",
+    "Check the note and retry.": "请检查随手记内容后重试。",
     "Unread %@ · Check-ins today %@ · Follow-ups %@ · Memories %@": "未读 %@ · 今日主动 %@ · 跟进 %@ 条 · 记忆 %@ 条",
     "Last Dream: %@": "上次 Dream：%@",
     "Generating a reply…": "正在生成回复…",

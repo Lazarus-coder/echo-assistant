@@ -68,9 +68,9 @@ async function api(path, { method = 'GET', body, raw = false } = {}) {
     throw Object.assign(new Error('{{msg:signInToContinue}}'), { status: 401 })
   }
   if (!res.ok) {
-    let msg = `HTTP ${res.status}`
-    try { const error = await res.json(); msg = error.message ?? (typeof error.error === 'string' ? error.error : msg) } catch {}
-    throw Object.assign(new Error(msg), { status: res.status })
+    const detail = await res.json().catch(() => null)
+    const code = typeof detail?.error === 'string' ? detail.error : undefined
+    throw Object.assign(new Error(detail?.message ?? code ?? `HTTP ${res.status}`), { status: res.status, code })
   }
   return raw ? res : res.json()
 }
@@ -279,6 +279,7 @@ function transientWork() {
 
 function unsavedInputs() {
   return S.att?.length || [...S.attachmentDrafts.values()].some(items => items.length)
+    || $('#noteText').value.trim()
     || $('.edit-box') || $('#commitmentForm')
     || $$('[data-language-dirty]').some(editor => !editor.closest('[hidden]'))
 }
@@ -321,6 +322,7 @@ let gateMode = 'first'
 function showGate(mode) {
   closeMenus()
   if ($('#catchUp').open) $('#catchUp').close()
+  if ($('#localNotes').open) $('#localNotes').close()
   clearBrief()
   gateMode = mode ?? 'again'
   S.boot = null
@@ -702,6 +704,69 @@ $('#catchUp').addEventListener('close', () => {
   if (!$('#catchUp').open) $('#catchUpBody').replaceChildren()
 })
 
+/* Notes stay outside chat until the user copies one into a draft. */
+async function showNotes() {
+  if (!S.boot?.localTools) return
+  const dialog = $('#localNotes')
+  if (!dialog.open) {
+    const { screen, companion } = S.boot.config
+    if ((screen?.enabled || companion?.enabled) && !confirm('{{msg:visibleNotesWarning}}')) return
+    dialog.showModal()
+  }
+  const list = document.createElement('div')
+  list.textContent = '{{msg:loading}}'
+  $('#noteList').replaceChildren(list)
+  try {
+    const { notes } = await api('notes')
+    list.innerHTML = notes.map(n => `<article>
+      <p dir="auto">${esc(n.text)}</p>
+      <div class="row"><time class="small muted">${fmtTime(n.createdAt)}</time>
+        <button class="btn small ghost right" data-action="delete-note" data-id="${esc(n.id)}">{{html:delete}}</button>
+        <button class="btn small" data-action="use-note">{{html:addToDraft}}</button>
+      </div></article>`).join('') || '<p class="muted">{{html:noNotesYet}}</p>'
+  } catch {
+    list.innerHTML = '<p>{{html:notesUnavailable}}</p><button class="btn small" data-action="notes">{{html:refresh}}</button>'
+  }
+}
+
+$('#localNotes').addEventListener('close', () => {
+  if (!$('#localNotes').open) $('#noteList').replaceChildren()
+})
+$('#noteText').addEventListener('input', e => {
+  const text = e.target.value.trim()
+  delete e.target.dataset.id
+  $('#saveNote').disabled = !text || text.length > 4000
+  $('#noteStatus').textContent = text.length > 4000 ? '{{msg:noteTooLong}}' : '{{msg:notePrivacy}}'
+})
+$('#noteText').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing) {
+    e.preventDefault()
+    $('#noteForm').requestSubmit()
+  }
+})
+$('#noteForm').addEventListener('submit', async e => {
+  e.preventDefault()
+  const input = $('#noteText')
+  const text = input.value.trim()
+  if (input.readOnly || !text || text.length > 4000 || !S.boot?.localTools) return
+  const id = input.dataset.id ||= crypto.randomUUID()
+  input.readOnly = $('#saveNote').disabled = true
+  try {
+    const { note } = await api('notes', { method: 'POST', body: { id, text } })
+    if (note?.id !== id) throw new Error()
+    input.value = ''
+    delete input.dataset.id
+    $('#noteStatus').textContent = '{{msg:noteSaved}}'
+    if ($('#localNotes').open) await showNotes()
+  } catch (err) {
+    $('#noteStatus').textContent = err.code === 'notes_full' ? '{{msg:notesFull}}' : '{{msg:noteSaveFailed}}'
+  } finally {
+    input.readOnly = false
+    $('#saveNote').disabled = !input.value.trim()
+    if ($('#localNotes').open) input.focus()
+  }
+})
+
 // The user confirms a proposed follow-up before it becomes a goal.
 async function adoptFollowUp(btn) {
   if (btn.disabled) return
@@ -916,6 +981,7 @@ function updateComposer() {
   const text = $('#input').value.trim()
   $('#sendBtn').disabled = !S.current || !ready || busy || (!text && !S.att.length)
   $('#polishBtn').disabled = !ready || busy || !text || POLISH.running
+  $('[data-action="notes"]').hidden = !S.boot?.localTools
   $('[data-action="attach"]').hidden = cfg.media?.imageInput === false
   const draw = $('[data-action="draw"]')
   draw.hidden = cfg.media?.imageOutput === false || !cfg.defaultImageModel
@@ -3302,10 +3368,10 @@ async function renderSettingsPanel() {
       <div class="sect">
         <h4>{{html:privacyControls}}</h4>
         <button class="btn small" data-action="backup">{{html:exportJsonBackup}}</button>
-        <p class="muted small">{{html:forgetEverythingClearsFactsWorkingAndCore}}</p>
+        <p class="muted small">{{html:forgetEverythingClearsFactsWorkingAndCore}}${S.boot?.localTools ? ' {{html:notesBackup}}' : ''}</p>
         <div class="row">
           <button class="btn small danger" data-action="wipe" data-scope="memory">{{html:clearAllMemory}}</button>
-          <button class="btn small danger" data-action="wipe" data-scope="all">{{html:alsoClearConversations}}</button>
+          <button class="btn small danger" data-action="wipe" data-scope="all">${S.boot?.localTools ? '{{html:alsoClearChatsAndNotes}}' : '{{html:alsoClearConversations}}'}</button>
         </div>
       </div>
     </details>
@@ -3486,12 +3552,19 @@ async function boot({ keep = false } = {}) {
   $('#thinkingBtn').setAttribute('aria-pressed', String(prefs.thinking))
   updateWorkspaceBadge()
   renderConvs()
-  const requested = new URLSearchParams(location.search).get('conv')
+  const params = new URLSearchParams(location.search)
+  const requested = params.get('conv')
   const target = keep && S.convs.some((c) => c.id === S.current) ? S.current
     : S.convs.some((c) => c.id === requested) ? requested : b.main?.id ?? S.convs[0]?.id
   if (target) await selectConv(target)
   await maybeShowReturnBrief()
   startPolling()
+  if (b.localTools && params.get('notes') === '1') {
+    const url = new URL(location.href)
+    url.searchParams.delete('notes')
+    history.replaceState(null, '', url)
+    return showNotes()
+  }
   // On first use, open setup until the user connects an endpoint or skips it.
   if (b.config.onboarding?.needed && !localStorage.getItem('echo.onboardSkipped')) {
     await openWizard().catch(() => {})
@@ -3606,7 +3679,7 @@ document.addEventListener('click', (e) => {
     const rect = trigger.getBoundingClientRect()
     if (menu.id === 'composerTools') {
       menu.style.left = `${rect.left}px`
-      menu.style.bottom = `${Math.min(innerHeight - rect.top + 6, innerHeight - 168)}px`
+      menu.style.bottom = `${Math.min(innerHeight - rect.top + 6, innerHeight - 202)}px`
     } else if (menu.classList.contains('chat-actions')) {
       menu.style.left = `${Math.max(8, rect.right - 178)}px`
       menu.style.top = `${Math.min(rect.bottom + 4, innerHeight - 164)}px`
@@ -3850,9 +3923,28 @@ async function handleAction(e) {
     toast(confirmations[signal])
     return
   }
-  if (act === 'sug') {
+  if (act === 'notes') return showNotes()
+  if (act === 'delete-note') {
+    if (btn.disabled || !S.boot?.localTools || !confirm('{{msg:deleteNoteConfirm}}')) return
+    btn.disabled = true
+    try {
+      await api(`notes/${encodeURIComponent(id)}`, { method: 'DELETE' })
+      if ($('#localNotes').open) await showNotes()
+    } catch {
+      $('#noteStatus').textContent = '{{msg:noteDeleteFailed}}'
+    } finally { btn.disabled = false }
+    return
+  }
+  if (act === 'sug' || act === 'use-note') {
+    if (act === 'use-note') {
+      if (!S.boot?.localTools || !S.current || transientWork()) {
+        $('#noteStatus').textContent = '{{msg:waitForTheCurrentOperationToFinish}}'
+        return
+      }
+      $('#localNotes').close()
+    }
     const input = $('#input')
-    const prompt = btn.dataset.prompt || btn.textContent
+    const prompt = act === 'use-note' ? $('p', btn.closest('article')).textContent : btn.dataset.prompt || btn.textContent
     input.value = input.value.trim() ? `${input.value}\n${prompt}` : prompt
     POLISH.last = null
     renderPolishBox()
@@ -4046,9 +4138,16 @@ async function handleAction(e) {
   }
   if (act === 'wipe') {
     const scope = btn.dataset.scope
-    const word = prompt(`{{msg:thisWillPermanentlyClear}}{{msg:wordSpace}}${scope === 'all' ? '{{msg:allMemoryAndConversations}}' : '{{msg:allMemory}}'}{{msg:alongWithCommunicationPreferencesPeopleGoalsDrafts}}`)
+    const all = S.boot?.localTools ? '{{msg:allMemoryChatsAndNotes}}' : '{{msg:allMemoryAndConversations}}'
+    const word = prompt(`{{msg:thisWillPermanentlyClear}}{{msg:wordSpace}}${scope === 'all' ? all : '{{msg:allMemory}}'}{{msg:alongWithCommunicationPreferencesPeopleGoalsDrafts}}`)
     if (word !== 'WIPE') return
     const r = await api('memory/wipe', { method: 'POST', body: { confirm: 'WIPE', scope } })
+    if (scope === 'all') {
+      $('#noteText').value = ''
+      delete $('#noteText').dataset.id
+      $('#saveNote').disabled = true
+      $('#noteStatus').textContent = '{{msg:notePrivacy}}'
+    }
     clearBrief()
     COMMITMENTS.editor = null
     COMMITMENTS.items = []
@@ -4237,7 +4336,7 @@ $('#scrim').addEventListener('click', () => {
   else if (!matchMedia('(min-width: 861px)').matches && $('#app').dataset.sidebar === 'open') toggleSidebar()
 })
 document.addEventListener('keydown', (e) => {
-  if ($('#catchUp').open) return
+  if ($('#catchUp').open || $('#localNotes').open) return
   if (e.key === 'Escape' && openMenus().length) {
     if (!nativeMenus) closeMenus()
     return

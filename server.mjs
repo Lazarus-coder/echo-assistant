@@ -218,6 +218,8 @@ const apiErrorMessages = {
   'not found': ['未找到这项内容', 'Item not found'],
   'bad path': ['路径无效', 'Invalid path'],
   'unknown_relationship_route': ['人物资料地址无效', 'Unknown relationship route'],
+  'invalid_note': ['请检查随手记编号和内容，正文需为 1 至 4000 个字符。', 'Check the note ID and use 1 to 4,000 characters of text.'],
+  'notes_full': ['已有 100 条随手记，请删除一条后再保存。', 'You have 100 notes. Delete one to save another.'],
   'local_tools_only': ['请在这台 Mac 的浏览器中操作', 'Open Echo in a browser on this Mac'],
   'privacy_reset_running': ['正在清除个人资料，请稍后重试', 'A privacy reset is in progress. Try again shortly.'],
   'unknown route': ['未知的请求地址', 'Unknown route'],
@@ -684,7 +686,21 @@ async function screenPermissionProbe() {
 
 /* ---------------------------------- routes --------------------------------- */
 
+function noteId(value) {
+  if (typeof value !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)) {
+    throw Object.assign(new Error('invalid_note'), { status: 400 })
+  }
+  return value.toLowerCase()
+}
+
+// A POST body or authentication check can finish after a full reset has already returned.
+let notesGeneration = 0
+function checkNotesGeneration(started) {
+  if (wiping || started !== notesGeneration) throw Object.assign(new Error('privacy_reset_running'), { status: 409 })
+}
+
 async function api(req, res, url) {
+  const startedGeneration = notesGeneration
   const seg = url.pathname.split('/').filter(Boolean) // ['api', ...]
   const method = req.method
   cfg = await loadConfig()
@@ -1014,6 +1030,46 @@ async function api(req, res, url) {
     return send(res, 200, { report, swept, stats: await storageStats() })
   }
 
+  if (seg[1] === 'notes') {
+    if (!isLocalToolsRequest(req)) return send(res, 403, { error: 'local_tools_only' })
+    if (method === 'GET' && p === 'notes') {
+      const { notes = [] } = await readState()
+      checkNotesGeneration(startedGeneration)
+      return send(res, 200, { notes })
+    }
+    if (method === 'POST' && p === 'notes') {
+      const limit = 32 * 1024 // Includes room for 4,000 JSON-escaped UTF-16 code units.
+      if (Number(req.headers['content-length']) > limit) return send(res, 413, { error: 'invalid_note' })
+      const body = await readBody(req, limit)
+      const id = noteId(body.id)
+      const text = typeof body.text === 'string' ? body.text.trim() : ''
+      if (!text || text.length > 4000) return send(res, 400, { error: 'invalid_note' })
+      let note
+      await mutateState((state) => {
+        checkNotesGeneration(startedGeneration)
+        const notes = state.notes ??= []
+        note = notes.find((n) => n.id === id)
+        if (note) {
+          if (note.text !== text) throw Object.assign(new Error('invalid_note'), { status: 409 })
+          return
+        }
+        if (notes.length >= 100) throw Object.assign(new Error('notes_full'), { status: 409 })
+        note = { id, text, createdAt: nowIso() }
+        notes.unshift(note)
+      })
+      return send(res, 200, { note })
+    }
+    if (method === 'DELETE' && seg.length === 3) {
+      const id = noteId(seg[2])
+      await mutateState((state) => {
+        checkNotesGeneration(startedGeneration)
+        state.notes = (state.notes ?? []).filter((note) => note.id !== id)
+      })
+      return send(res, 200, { ok: true })
+    }
+    return send(res, 404, { error: 'unknown route' })
+  }
+
   if (seg[1] === 'relationships') {
     if (method === 'GET' && seg.length === 2) return send(res, 200, await getRelationships())
     if (method === 'PATCH' && p === 'relationships/profile') return send(res, 200, await saveRelationshipProfile(await readBody(req)))
@@ -1058,8 +1114,13 @@ async function api(req, res, url) {
       relationship: await getRelationships(),
       note: runtimeText('server.backupExcludesCredentials'),
     }
+    if (isLocalToolsRequest(req)) {
+      checkNotesGeneration(startedGeneration)
+      bundle.notes = state.notes ?? []
+    }
     res.writeHead(200, {
       'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
       'content-disposition': `attachment; filename="echo-backup-${new Date().toISOString().slice(0, 10)}.json"`,
     })
     return res.end(JSON.stringify(bundle, null, 2))
@@ -1070,7 +1131,7 @@ async function api(req, res, url) {
     if (body.confirm !== 'WIPE') return send(res, 400, { error: 'confirm_required', message: runtimeText('server.confirmWipe') })
     const scope = body.scope === 'all' ? 'all' : 'memory'
     const before = await memoryStats()
-    const wiped = await wipeEverything({ includeConversations: scope === 'all' })
+    const wiped = await wipeEverything({ includeConversations: scope === 'all', local: isLocalToolsRequest(req) })
     log.warn(runtimeText('server.wipedByUser', scope))
     return send(res, 200, { ok: true, scope, before, wiped, stats: await memoryStats() })
   }
@@ -1435,7 +1496,7 @@ function upstreamReady() {
 
 /** 隐私兜底：把记忆（可选连同会话）清空，但在遗忘日志里留一条可解释的记录。 */
 let wiping = false
-async function wipeEverything({ includeConversations = false } = {}) {
+async function wipeEverything({ includeConversations = false, local = false } = {}) {
   if (wiping) throw Object.assign(new Error(runtimeText('server.wipeInProgress')), { status: 409 })
   wiping = true
   backgroundSuspended = true
@@ -1447,6 +1508,7 @@ async function wipeEverything({ includeConversations = false } = {}) {
   await clearRuns()
   // Revoke background work before any file I/O so an in-flight run cannot restore it.
   await mutateState((s) => {
+    if (includeConversations && local) delete s.notes
     s.commitments = []
     s.preparations = []
     s.commitmentWork = { runs: [] }
@@ -1498,6 +1560,7 @@ async function wipeEverything({ includeConversations = false } = {}) {
   if (cfg.proactive?.research?.enabled) cfg = await saveConfig({ proactive: { research: { enabledAt: nowIso() } } })
   return counts
   } finally {
+    if (includeConversations && local) notesGeneration++
     wiping = false
     backgroundSuspended = false
   }

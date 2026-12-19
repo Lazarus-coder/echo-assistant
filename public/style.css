@@ -177,9 +177,14 @@ main.main { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-
 .follow-up-suggest { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .follow-up-suggest .btn.done { opacity: 0.7; }
 .brief-card { border: 1px solid var(--border); border-radius: 14px; background: var(--panel); padding: 12px 14px; margin: 4px 0 14px; max-width: 560px; overflow-wrap: anywhere; }
-#catchUp { width: min(480px, 94vw); max-height: 82dvh; padding: 18px 22px; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 18px; box-shadow: var(--shadow-lg); }
-#catchUp::backdrop { background: rgba(15, 15, 12, 0.35); }
-#catchUp h2 { font-size: 19px; margin: 0; }
+:is(#catchUp, #localNotes) { width: min(480px, 94vw); max-height: 82dvh; padding: 18px 22px; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 18px; box-shadow: var(--shadow-lg); }
+:is(#catchUp, #localNotes)::backdrop { background: rgba(15, 15, 12, 0.35); }
+:is(#catchUp, #localNotes) h2 { font-size: 19px; margin: 0; }
+#noteForm { margin: 14px 0; border-radius: 14px; }
+#noteStatus { flex: 1; padding-left: 5px; }
+#noteList article { padding: 14px 0 0; border-top: 1px solid var(--border); }
+#noteList article + article { margin-top: 14px; }
+#noteList p { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; margin: 0 0 10px; }
 #catchUp h3 { margin: 20px 0 4px; font-size: 13px; color: var(--muted); }
 #catchUpBody { margin: 10px 0 18px; font-size: 14px; }
 .catch-row { display: grid; gap: 2px; width: 100%; position: relative; text-align: left; overflow-wrap: anywhere; border: 0; border-bottom: 1px solid var(--border); background: none; padding: 12px 22px 12px 0; cursor: pointer; }
@@ -517,7 +522,7 @@ button.danger { color: var(--danger); }
 /* Keyboard focus remains visible in compact and custom controls. */
 :is(button, a, input, textarea, select, summary, [tabindex]):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .filter:focus-within { border-color: var(--accent); }
-.composer #input:focus-visible { outline: none; }
+.composer :is(#input, #noteText):focus-visible { outline: none; }
 
 /* mobile */
 @media (max-width: 860px) {
