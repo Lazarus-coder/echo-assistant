@@ -6,10 +6,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 source "$ROOT/bin/language.sh"
-echo_select_language "$ROOT"
+ECHO_CONFIG=/dev/null ECHO_DATA_DIR=/dev/null echo_select_language "$ROOT"
 VER="$(node -p "require('./package.json').version")"
 NAME="Echo-$VER-macos"
-STAGE="$ROOT/dist/stage/$NAME"
 OUT="$ROOT/dist"
 VERIFY=1
 
@@ -19,7 +18,7 @@ die()  { printf '\033[31m✗ %s\033[0m\n' "$*" >&2; exit 1; }
 
 ALLOW_DIRTY=0
 for arg in "$@"; do
-  case "$arg" in --allow-dirty) ALLOW_DIRTY=1 ;; --no-verify) VERIFY=0 ;; esac
+  case "$arg" in --allow-dirty) ALLOW_DIRTY=1 ;; --no-verify) VERIFY=0 ;; *) exit 2 ;; esac
 done
 if [ -n "$(git status --porcelain)" ] && [ "$ALLOW_DIRTY" = "0" ]; then
   printf '\033[31m✗ %s\033[0m\n' "$(msg dirty_dmg)"
@@ -32,37 +31,45 @@ command -v swiftc >/dev/null || die "$(msg pack_swift)"
 command -v hdiutil >/dev/null || die "$(msg pack_hdiutil)"
 command -v npm >/dev/null || die "$(msg pack_npm)"
 [ -f "$ROOT/package-lock.json" ] || die "$(msg pack_lock)"
+# Use one immutable snapshot for Swift, scripts, server and dependencies, even with --allow-dirty.
+mkdir -p "$OUT"
+WORK="$(mktemp -d "$OUT/.echo-package.XXXXXXXX")"
+STAGE="$WORK/$NAME"
+BUILD="$WORK/build"
+MOUNT=""
+cleanup() {
+  if [ -n "$MOUNT" ]; then hdiutil detach "$MOUNT" -quiet || return 1; fi
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+mkdir -p "$WORK/source" "$BUILD" "$STAGE"
+git archive HEAD -- server.mjs install.sh package.json package-lock.json bin lib public tests docs CHANGELOG.md README.md README.zh-CN.md menubar scripts/macos scripts/macos-package.sh | tar -x -C "$WORK/source"
+cd "$WORK/source"
+ARCHIVED_VER="$(node -p "require('./package.json').version")"
+[ "$ARCHIVED_VER" = "$VER" ] || die "$(msg archive_mismatch "$ARCHIVED_VER" "$VER")"
 if ! installer_checks="$(node tests/installer-regressions.mjs 2>&1)"; then
   printf '%s\n' "$installer_checks" >&2
   die "$(msg installer_tests_failed)"
 fi
 
-rm -rf "$STAGE" && mkdir -p "$STAGE" "$OUT" "$ROOT/build"
-
 # 1) 编译状态栏 App（通用二进制：Apple Silicon + Intel）+ 图标
 info "$(msg compile_universal)"
-SWIFT_SRC="menubar/main.swift menubar/EchoBar.swift menubar/CompanionOverlay.swift menubar/ReturnNotes.swift"
-swiftc -O -target arm64-apple-macos13.0 -o "$ROOT/build/EchoBar.arm64" $SWIFT_SRC
-if swiftc -O -target x86_64-apple-macos13.0 -o "$ROOT/build/EchoBar.x86" $SWIFT_SRC 2>/dev/null; then
-  lipo -create "$ROOT/build/EchoBar.arm64" "$ROOT/build/EchoBar.x86" -output "$ROOT/build/EchoBar"
-  ok "$(msg universal "$(lipo -archs "$ROOT/build/EchoBar")")"
-else
-  cp "$ROOT/build/EchoBar.arm64" "$ROOT/build/EchoBar"
-  info "$(msg arm_only "$(lipo -archs "$ROOT/build/EchoBar")")"
-fi
-mkdir -p "$ROOT/build/icons"
-swiftc -O -o "$ROOT/build/makeicon" menubar/make-icon.swift
-"$ROOT/build/makeicon" "$ROOT/build/icons" >/dev/null
-iconutil -c icns -o "$ROOT/build/Echo.icns" "$ROOT/build/icons/Echo.iconset" 2>/dev/null || true
+SWIFT_SRC=(menubar/main.swift menubar/EchoBar.swift menubar/CompanionOverlay.swift menubar/ReturnNotes.swift)
+for arch in arm64 x86_64; do
+  swiftc -O -target "$arch-apple-macos13.0" -o "$BUILD/EchoBar.$arch" "${SWIFT_SRC[@]}"
+  # Intel and older SDKs get the helper's explicit "unavailable" implementation.
+  swiftc -O -parse-as-library -target "$arch-apple-macos13.0" -o "$BUILD/EchoNoteModel.$arch" menubar/NoteModel.swift
+done
+mkdir -p "$BUILD/icons"
+swiftc -O -o "$BUILD/makeicon" menubar/make-icon.swift
+"$BUILD/makeicon" "$BUILD/icons" >/dev/null
 
-# 2) 组装 Echo.app
+# 2) Assemble the universal app. Sign nested code before sealing the bundle.
 APP="$STAGE/Echo.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers"
-cp "$ROOT/build/EchoBar" "$APP/Contents/MacOS/EchoBar"
-# The universal menu bar also runs on Intel. Only Apple silicon uses the on-device model.
-swiftc -O -parse-as-library -target arm64-apple-macos13.0 -o "$APP/Contents/Helpers/EchoNoteModel" menubar/NoteModel.swift
-codesign --force --sign - --identifier com.echoassistant.notemodel "$APP/Contents/Helpers/EchoNoteModel"
-[ -f "$ROOT/build/Echo.icns" ] && cp "$ROOT/build/Echo.icns" "$APP/Contents/Resources/Echo.icns"
+iconutil -c icns -o "$APP/Contents/Resources/Echo.icns" "$BUILD/icons/Echo.iconset"
+lipo -create "$BUILD/EchoBar.arm64" "$BUILD/EchoBar.x86_64" -output "$APP/Contents/MacOS/EchoBar"
+lipo -create "$BUILD/EchoNoteModel.arm64" "$BUILD/EchoNoteModel.x86_64" -output "$APP/Contents/Helpers/EchoNoteModel"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -85,16 +92,53 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 plutil -lint "$APP/Contents/Info.plist" >/dev/null || die "$(msg plist_invalid)"
-# ad-hoc 签名：固定 bundle id + 固定路径，让"屏幕录制"授权尽量一次生效（未签名的裸二进制每次重编都会被当成新 App）
-codesign --force --sign - --identifier com.echoassistant.menubar "$APP" >/dev/null 2>&1 || true
-codesign --verify --deep --strict "$APP" && ok "$(msg signed)" || info "$(msg unsigned)"
+verify_bundle() {
+  local app="$1" binary
+  for binary in "$app/Contents/MacOS/EchoBar" "$app/Contents/Helpers/EchoNoteModel"; do
+    [ -x "$binary" ] || die "$(msg app_incomplete)"
+    lipo "$binary" -verify_arch arm64 x86_64 || die "$(msg app_incomplete)"
+  done
+  codesign --verify --deep --strict --all-architectures "$app" || die "$(msg signature_invalid)"
+}
+SIGN_ARGS=(--force --sign -)
+if [ "${ECHO_SIGN_IDENTITY+x}" = x ]; then
+  [ -n "$ECHO_SIGN_IDENTITY" ] && [ "$ECHO_SIGN_IDENTITY" != "-" ] || die "$(msg signature_invalid)"
+  SIGN_ARGS=(--force --sign "$ECHO_SIGN_IDENTITY" --options runtime --timestamp)
+fi
+codesign "${SIGN_ARGS[@]}" --identifier com.echoassistant.notemodel "$APP/Contents/Helpers/EchoNoteModel"
+codesign "${SIGN_ARGS[@]}" "$APP"
+verify_bundle "$APP"
+if [ -n "${ECHO_SIGN_IDENTITY:-}" ]; then
+  for signed in "$APP" "$APP/Contents/Helpers/EchoNoteModel"; do
+    details="$(codesign --display --verbose=2 "$signed" 2>&1)"
+    grep -q '^Authority=Developer ID Application:' <<< "$details" || die "$(msg signature_invalid)"
+  done
+  ok "$(msg developer_signed)"
+else
+  info "$(msg local_signed)"
+fi
 ok "$(msg assembled "$(du -sh "$APP" | awk '{print $1}')")"
 
-# 3) 仅打包已提交的程序文件，排除目录内未跟踪的本机文件。
-git archive HEAD -- server.mjs install.sh package.json package-lock.json bin lib public tests docs CHANGELOG.md README.md README.zh-CN.md | tar -x -C "$STAGE"
+# 3) Bundle only runtime files from the same snapshot.
+mv server.mjs install.sh package.json package-lock.json bin lib public tests docs CHANGELOG.md README.md README.zh-CN.md "$STAGE/"
 info "$(msg bundle_deps)"
-( cd "$STAGE" && npm ci --omit=dev --ignore-scripts ) || die "$(msg deps_failed)"
-( cd "$STAGE" && node --input-type=module -e "await import('./lib/mcp.mjs')" ) || die "$(msg verify_mcp)"
+# npm normally installs the PDF renderer for the build host alone. Resolve both
+# Mac variants from the lockfile so Intel installations work without npm or a network.
+mkdir "$WORK/intel"
+cp "$STAGE/package.json" "$STAGE/package-lock.json" "$WORK/intel/"
+NPM_ARGS=(ci --omit=dev --include=optional --ignore-scripts --no-audit --no-fund --os=darwin)
+( cd "$STAGE" && npm "${NPM_ARGS[@]}" --cpu=arm64 ) || die "$(msg deps_failed)"
+( cd "$WORK/intel" && npm "${NPM_ARGS[@]}" --cpu=x64 ) || die "$(msg deps_failed)"
+mv "$WORK/intel/node_modules/@napi-rs/canvas-darwin-x64" "$STAGE/node_modules/@napi-rs/"
+for cpu in arm64 x64; do
+  native="$STAGE/node_modules/@napi-rs/canvas-darwin-$cpu/skia.darwin-$cpu.node"
+  lipo "$native" -verify_arch "${cpu/x64/x86_64}" || die "$(msg deps_failed)"
+  if [ -n "${ECHO_SIGN_IDENTITY:-}" ]; then
+    codesign "${SIGN_ARGS[@]}" --identifier "com.echoassistant.canvas.$cpu" "$native"
+    codesign --verify --strict "$native" || die "$(msg signature_invalid)"
+  fi
+done
+( cd "$STAGE" && DISABLE_SYSTEM_FONTS_LOAD=1 node --input-type=module -e "await import('./lib/mcp.mjs'); await import('pdfjs-dist/legacy/build/pdf.mjs')" ) || die "$(msg deps_failed)"
 rm -rf "$STAGE/tests/last-report.json"
 cp "scripts/macos/Install Echo.command" "$STAGE/"
 cp "scripts/macos/Uninstall Echo.command" "$STAGE/"
@@ -104,33 +148,29 @@ chmod +x "$STAGE/Install Echo.command" "$STAGE/Uninstall Echo.command" "$STAGE/b
 
 # 4) DMG + ZIP
 info "$(msg create_dmg)"
-rm -f "$OUT/$NAME.dmg" "$OUT/$NAME.zip"
-hdiutil create -volname "Echo $VER" -srcfolder "$STAGE" -ov -format UDZO -quiet "$OUT/$NAME.dmg"
-( cd "$OUT" && ditto -c -k --sequesterRsrc --keepParent "stage/$NAME" "$NAME.zip" )
-rm -rf "$ROOT/dist/stage"
-( cd "$OUT" && { shasum -a 256 "$NAME.dmg" "$NAME.zip" | awk '{print $1"  "$2}'; } > "SHA256SUMS-macos" )
-ok "DMG: $(du -h "$OUT/$NAME.dmg" | awk '{print $1}')  ZIP: $(du -h "$OUT/$NAME.zip" | awk '{print $1}')"
-printf '  sha256 %s\n' "$(awk '/dmg/{print $1}' "$OUT/SHA256SUMS-macos")"
+hdiutil create -volname "Echo $VER" -srcfolder "$STAGE" -ov -format UDZO -quiet "$WORK/$NAME.dmg"
+( cd "$WORK" && ditto -c -k --sequesterRsrc --keepParent "$NAME" "$NAME.zip" )
+( cd "$WORK" && { shasum -a 256 "$NAME.dmg" "$NAME.zip" | awk '{print $1"  "$2}'; } > "SHA256SUMS-macos" )
+ok "DMG: $(du -h "$WORK/$NAME.dmg" | awk '{print $1}')  ZIP: $(du -h "$WORK/$NAME.zip" | awk '{print $1}')"
+printf '  sha256 %s\n' "$(awk '/dmg/{print $1}' "$WORK/SHA256SUMS-macos")"
 
 # 5) 验证：挂载 DMG → 在临时目标目录试装 → 用装出来的副本跑自测
 if [ "$VERIFY" = "1" ]; then
-  MOUNT=""
-  INSTALL_TEST_ROOT="$(mktemp -d)"
-  cleanup_verify() {
-    [ -z "$MOUNT" ] || hdiutil detach "$MOUNT" -quiet || true
-    rm -rf "$INSTALL_TEST_ROOT"
-  }
-  trap cleanup_verify EXIT
+  INSTALL_TEST_ROOT="$WORK/profile"
+  mkdir -p "$INSTALL_TEST_ROOT/tmp"
   info "$(msg mount_dmg)"
-  MOUNT="$(hdiutil attach -nobrowse -readonly "$OUT/$NAME.dmg" | awk -F'\t' '/\/Volumes\//{print $NF}' | tail -1)"
+  mkdir -p "$WORK/mount"
+  hdiutil attach -nobrowse -readonly -mountpoint "$WORK/mount" "$WORK/$NAME.dmg" -quiet || die "$(msg mount_failed)"
+  MOUNT="$WORK/mount"
   [ -d "$MOUNT" ] || die "$(msg mount_failed)"
   ls "$MOUNT" | sed 's/^/    /'
   [ -x "$MOUNT/Install Echo.command" ] || die "$(msg not_executable)"
-  [ -f "$MOUNT/Echo.app/Contents/Info.plist" ] || die "$(msg app_incomplete)"
+  verify_bundle "$MOUNT/Echo.app"
 
   info "$(msg test_install)"
   INST="$INSTALL_TEST_ROOT/Library/Application Support/Echo"
-  if env -u ECHO_PASSWORD -u ECHO_DATA_DIR -u ECHO_CONFIG -u NODE_OPTIONS \
+  CLEAN_ENV=(env -i PATH="$PATH" HOME="$INSTALL_TEST_ROOT" TMPDIR="$INSTALL_TEST_ROOT/tmp" ECHO_LANGUAGE="$ECHO_DISPLAY_LANGUAGE")
+  if "${CLEAN_ENV[@]}" \
      ECHO_FORCE=1 OPENAI_API_KEY=sk-installer-selftest OPENAI_BASE_URL=https://example.invalid/v1 \
      ECHO_PORT=0 "$MOUNT/Install Echo.command" --no-launchd --no-open --target "$INST" <<< "" >"$INSTALL_TEST_ROOT/install.log" 2>&1; then
     ok "$(msg install_passed)"
@@ -139,11 +179,12 @@ if [ "$VERIFY" = "1" ]; then
     die "$(msg test_install_failed)"
   fi
   [ -f "$INST/server.mjs" ] && [ -f "$INST/package-lock.json" ] && [ -d "$INST/node_modules/@modelcontextprotocol/sdk" ] && [ -f "$INST/Echo.app/Contents/MacOS/EchoBar" ] && [ -x "$INST/Echo.app/Contents/Helpers/EchoNoteModel" ] && [ -x "$INST/bin/echo" ] || die "$(msg missing_files)"
+  verify_bundle "$INST/Echo.app"
   ok "$(msg required_files)"
 
   info "$(msg test_copy)"
-  if ( cd "$INST" && env -u NODE_OPTIONS node tests/selftest.mjs --json >"$INSTALL_TEST_ROOT/selftest.json" 2>&1 ); then
-    cp "$INST/tests/last-report.json" "$OUT/$NAME.selftest.json"
+  if ( cd "$INST" && "${CLEAN_ENV[@]}" node tests/selftest.mjs --json >"$INSTALL_TEST_ROOT/selftest.json" 2>&1 ); then
+    cp "$INST/tests/last-report.json" "$WORK/$NAME.selftest.json"
     ok "$(msg copy_passed)"
   else
     tail -12 "$INSTALL_TEST_ROOT/selftest.json"
@@ -151,16 +192,20 @@ if [ "$VERIFY" = "1" ]; then
   fi
 
   # 隔离/凭据检查
-  if [ -f "$INST/data/echo.env" ]; then
-    perm=$(stat -f '%Lp' "$INST/data/echo.env")
-    [ "$perm" = "600" ] || die "$(msg wrong_mode "$perm")"
-    ok "$(msg creds_mode)"
-  fi
-  cleanup_verify
-  trap - EXIT
+  [ -f "$INST/data/echo.env" ] || die "$(msg missing_files)"
+  perm=$(stat -f '%Lp' "$INST/data/echo.env")
+  [ "$perm" = "600" ] || die "$(msg wrong_mode "$perm")"
+  ok "$(msg creds_mode)"
+  hdiutil detach "$MOUNT" -quiet
+  MOUNT=""
   ok "$(msg dmg_passed)"
 fi
 
-echo
-info "$(msg upload_release)"
-echo "  gh release upload v$VER dist/$NAME.dmg dist/$NAME.zip dist/SHA256SUMS-macos --clobber"
+# Publish the new files locally only after verification has succeeded.
+cd "$ROOT"
+mv "$WORK/$NAME.dmg" "$WORK/$NAME.zip" "$WORK/SHA256SUMS-macos" "$OUT/"
+if [ "$VERIFY" = "1" ]; then
+  mv "$WORK/$NAME.selftest.json" "$OUT/"
+else
+  rm -f "$OUT/$NAME.selftest.json"
+fi

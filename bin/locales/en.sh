@@ -46,9 +46,9 @@ msg() {
     local_creds) template='# Echo local credentials (mode 600)' ;;
     env_written) template='Wrote credentials to data/echo.env (endpoint: %s).' ;;
     password_exists) template='Access password already set. Change it with ./bin/echo passwd.' ;;
-    password_prompt) template='Optional access password (at least 6 characters): ' ;;
+    password_prompt) template='Enable password login (at least 6 characters, or press Return to skip): ' ;;
     password_skipped) template='Skipped password setup. Set one later with ./bin/echo passwd.' ;;
-    password_saved) template='Saved the salted scrypt password hash in data/auth.json.' ;;
+    password_saved) template='Enabled password login. The salted password hash is in data/auth.json.' ;;
     wrote) template='Wrote %s' ;;
     build_menu) template='Compiling the menu bar app. The first build can take 10–30 seconds…' ;;
     built_menu) template='Built the menu bar app at build/EchoBar.' ;;
@@ -73,7 +73,7 @@ msg() {
     install_deps) template='Installing locked runtime dependencies…' ;;
     deps_failed) template='Runtime dependency installation failed.' ;;
     mcp_incomplete) template='MCP runtime dependencies are incomplete. Download the release package again.' ;;
-    installed_app) template='Installed %s/Echo.app with an ad-hoc signature. An update may require Screen Recording permission again.' ;;
+    installed_app) template='Installed %s/Echo.app and verified its original signature.' ;;
     copied) template='Copied application files to %s' ;;
     keep_creds) template='Keeping existing credentials in %s' ;;
     byok) template='Enter your model API details (BYOK), or press Return to set them up in the browser later.' ;;
@@ -98,7 +98,7 @@ msg() {
     canceled) template=Canceled. ;;
     uninstalled) template='✓ Echo and its data have been removed.' ;;
     close) template='Press Return to close.' ;;
-    password_set) template='Access password set.' ;;
+    password_set) template='Password login enabled.' ;;
     default_query) template='USD exchange rate today' ;;
     dirty_hint) template='Commit your changes first, or pass --allow-dirty to package the current HEAD.' ;;
     dirty_archive) template='Uncommitted changes found. The source archive is built from HEAD.' ;;
@@ -150,6 +150,14 @@ msg() {
     assembled) template='Assembled Echo.app (%s)' ;;
     wrong_mode) template='Expected mode 600 on echo.env; found %s.' ;;
     current_password) template='Current password (hidden): ' ;;
+    unsafe_target) template='Choose a separate folder for Echo. This location may contain an unrelated installation.' ;;
+    damaged_profile) template='Check config.json and data/auth.json, data/state.json and the data folder. Repair unreadable files before installing.' ;;
+    activation_failed) template='Could not activate Echo. Check permissions, password length (at least 6 characters) and launchd. If recovery paths are listed above, keep them for manual recovery.' ;;
+    signature_invalid) template='Echo.app failed signature verification. Download a complete package from a trusted source.' ;;
+    developer_signed) template='Verified the Developer ID Application signatures on the app and helper.' ;;
+    local_signed) template='Local build only. The app and helper have ad-hoc signatures and are unsuitable for public distribution.' ;;
+    unsafe_uninstall) template='Could not verify an installed copy of Echo at this location. Nothing was removed.' ;;
+    kept_unrelated) template='Kept other files in %s.' ;;
     *) return 1 ;;
   esac
   printf "$template" "$@"

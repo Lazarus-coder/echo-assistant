@@ -46,9 +46,9 @@ msg() {
     local_creds) template='# Echo 本地凭据，仅本机可读（chmod 600）' ;;
     env_written) template='已写入 data/echo.env（base=%s）' ;;
     password_exists) template='访问口令已设置（改口令：./bin/echo passwd）' ;;
-    password_prompt) template='预设访问口令（≥6 位，启用登录时使用，可留空）: ' ;;
+    password_prompt) template='启用口令登录（至少 6 位，按回车跳过）：' ;;
     password_skipped) template='已跳过设置口令。之后可用 ./bin/echo passwd 设置' ;;
-    password_saved) template='口令已写入 data/auth.json（scrypt 加盐哈希）' ;;
+    password_saved) template='已启用口令登录，口令的加盐哈希保存在 data/auth.json。' ;;
     wrote) template='已写 %s' ;;
     build_menu) template='编译状态栏 App（首次约 10–30 秒）…' ;;
     built_menu) template='状态栏 App 编译完成：build/EchoBar' ;;
@@ -73,7 +73,7 @@ msg() {
     install_deps) template='安装锁定版本的运行依赖…' ;;
     deps_failed) template='运行依赖安装失败' ;;
     mcp_incomplete) template='MCP 运行依赖不完整，请重新下载安装包' ;;
-    installed_app) template='已安装应用：%s/Echo.app（ad-hoc 签名；更新后可能需要重新授权屏幕录制）' ;;
+    installed_app) template='已安装 %s/Echo.app 并验证原始签名。' ;;
     copied) template='已复制程序文件到 %s' ;;
     keep_creds) template='沿用已有凭据（%s）' ;;
     byok) template='现在填模型 API（BYOK）。留空则稍后在网页里引导填写。' ;;
@@ -98,7 +98,7 @@ msg() {
     canceled) template='已取消' ;;
     uninstalled) template='✓ 已卸载。数据也一并删除了。' ;;
     close) template='按回车关闭。' ;;
-    password_set) template='已设置访问口令' ;;
+    password_set) template='已启用口令登录。' ;;
     default_query) template='今天美元汇率' ;;
     dirty_hint) template='先提交，或显式用 --allow-dirty 打包' ;;
     dirty_archive) template='工作区有未提交改动，拒绝打包（发布件来自 HEAD，会与当前代码不一致）' ;;
@@ -117,7 +117,7 @@ msg() {
     runtime_leak) template='发布件里混进了运行时数据或凭据' ;;
     clean_archive) template='发布件不含 data/、凭据与构建产物' ;;
     tag_next) template='下一步：git tag v%s && git push origin main --tags' ;;
-    dirty_dmg) template='工作区有未提交改动，拒绝打包（DMG 装的是工作区内容，会带上未提交的改动）' ;;
+    dirty_dmg) template='工作区有未提交改动。请先提交，再从 HEAD 构建磁盘映像。' ;;
     pack_swift) template='需要 swiftc（xcode-select --install）' ;;
     pack_hdiutil) template='需要 hdiutil（macOS 自带）' ;;
     pack_npm) template='需要 npm 来打包锁定版本的运行依赖' ;;
@@ -150,6 +150,14 @@ msg() {
     assembled) template='Echo.app 组装完成（%s）' ;;
     wrong_mode) template='echo.env 权限不是 600（是 %s）' ;;
     current_password) template='当前口令（输入不回显）：' ;;
+    unsafe_target) template='请选择单独的 Echo 安装目录，当前目录可能包含其他程序。' ;;
+    damaged_profile) template='请检查 config.json、data/auth.json、data/state.json 及数据目录，修复无法读取的文件后再安装。' ;;
+    activation_failed) template='无法启用 Echo，请检查文件权限、访问口令长度（至少 6 位）和 launchd 服务。如上方列出备份路径，请保留以便手动恢复。' ;;
+    signature_invalid) template='Echo.app 签名验证失败，请从可信来源重新下载完整安装包。' ;;
+    developer_signed) template='已验证应用与辅助程序的 Developer ID Application 签名。' ;;
+    local_signed) template='仅供本机测试。应用和辅助程序均为临时签名，不适合公开分发。' ;;
+    unsafe_uninstall) template='无法确认此处为已安装的 Echo，未删除任何文件。' ;;
+    kept_unrelated) template='已保留 %s 中的其他文件。' ;;
     *) return 1 ;;
   esac
   printf "$template" "$@"

@@ -1,52 +1,66 @@
-Echo — a private chat window that runs on your Mac
-==================================================
+Echo for Mac
+============
 
-Install
--------
-1. Double-click  "Install Echo.command"
-   (if macOS refuses to open it, right-click → Open, or run:
-    xattr -dr com.apple.quarantine "<this folder>")
-2. It will ask for your model API endpoint + key (BYOK). Press Enter to skip —
-   the browser setup can save these details later.
-3. When it finishes, your browser opens http://127.0.0.1:8787
+Before installing
+-----------------
+Use macOS 13 or later on Apple silicon or Intel. Install Node.js 22.13 or
+later from https://nodejs.org or with brew install node. Both Mac versions
+of Echo’s runtime dependencies are included. The installer needs no npm
+downloads. Back up your Echo folder before an upgrade.
 
-What gets installed
--------------------
-  ~/Library/Application Support/Echo      the app, its data, its logs
-  ~/Library/LaunchAgents/com.echo.chat.plist      service (login start, crash restart)
-  ~/Library/LaunchAgents/com.echo.menubar.plist   menu-bar icon
-  ~/Library/Application Support/Echo/Echo.app   the menu-bar app
+Install or upgrade
+------------------
+1. Double-click “Install Echo.command” in the disk image or extracted folder.
+   Keep the other files beside it.
+2. Enter your model endpoint and API key, or press Return to set them up
+   later in the browser. An upgrade keeps your saved key and password.
+3. The installer registers the server and menu bar app for login and opens
+   the browser at http://127.0.0.1:8787 by default.
 
-Everything Echo knows lives under "Application Support/Echo/data" as plain
-files: echo.env (keys, mode 600), conversations, memory, images, logs.
-Deleting the data directory does not remove the launchd registrations.
-Use "Uninstall Echo.command" to stop the services and remove those registrations;
-it asks for confirmation before deleting the application and its data.
+A new profile accepts connections only from this Mac. To require a password,
+set one in browser setup. For unattended installation, ECHO_PASSWORD sets
+the initial password and enables login protection. Use at least six characters.
+Change an existing password in Echo or with “bin/echo passwd”.
 
-Requirements
-------------
-  macOS 13+ and Node 22.13 or newer (brew install node, or nodejs.org).
+The installer checks the new files and existing profile before replacing
+the program. If service registration fails, it attempts to restore the previous
+files and services. Keep any recovery folders listed in an error message.
+Repair unreadable profile files or restore your backup before retrying.
 
-Notes
------
-* New profiles listen only on this Mac. With LAN access explicitly enabled,
-  run "<target>/bin/echo status" to see the listening address.
-* Screen awareness (off by default) needs Screen Recording permission:
-  menu-bar icon → Grant Screen Recording permission for screen awareness.
-* Packaging and installation attempt ad-hoc signing. The app is not Developer ID
-  signed or notarized; macOS may block launch or require renewed permissions
-  after an update or rebuild.
-* Uninstall: double-click "Uninstall Echo.command" to stop services, remove
-  launchd registrations, and delete the application and data after confirmation.
-* CLI (optional): the installer's log line shows the target path; run
-  "<target>/bin/echo status" for process/health/memory summary.
+Trust and permissions
+---------------------
+Use a trusted source and check the release’s signing and notarization status.
+The installer verifies the app’s signature and preserves it. A local test
+build uses an ad-hoc signature, which cannot identify the publisher. A
+Developer ID signature identifies the developer. Apple notarization is a
+separate check. If macOS blocks the package and you cannot verify its origin,
+stop and obtain a verified copy. A local rebuild may require renewed permissions.
 
-Language
---------
-Choose English or Simplified Chinese in Echo settings. Installers and the CLI
-use the saved profile language. Fresh installs follow the system language;
-older profiles without a saved choice keep Simplified Chinese. Set
-ECHO_LANGUAGE=en or ECHO_LANGUAGE=zh-CN to override the terminal language.
-Simplified Chinese installation guide: README.zh-CN.txt
+Screen awareness is off by default. If you enable it, grant Screen Recording
+permission from the menu bar app. Apple’s on-device model requires a compatible
+Apple silicon Mac, macOS 26 or later and an available Apple Intelligence model.
 
-More: https://github.com/Lazarus-coder/echo-assistant
+Files and controls
+------------------
+The default folder is ~/Library/Application Support/Echo. It contains Echo.app,
+the program, config.json and data/. Conversations, memories, images and logs
+are ordinary files. Only your account can read or write data/echo.env (mode 600).
+The launch agents are com.echo.chat.plist and com.echo.menubar.plist under
+~/Library/LaunchAgents. To check the current listener and service status, run
+  "$HOME/Library/Application Support/Echo/bin/echo" status
+
+Fresh installs follow the system language. Choose English or Simplified Chinese
+in Settings. Older profiles without a saved choice keep Simplified Chinese.
+Use ECHO_LANGUAGE=en or ECHO_LANGUAGE=zh-CN to override the terminal language.
+For a temporary installation without services or a browser, run
+  ./Install\ Echo.command --target "/path/to/empty folder" --no-launchd --no-open
+
+Uninstall
+---------
+Double-click “Uninstall Echo.command” for the default installation. Confirmation
+stops both services and deletes the app and its data, including conversations
+and memories. Back up anything you want to keep first. For a custom installation,
+set ECHO_HOME to the installed folder when running the uninstaller in Terminal.
+
+简体中文说明见 README.zh-CN.txt
+https://github.com/Lazarus-coder/echo-assistant

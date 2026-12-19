@@ -1,17 +1,12 @@
 #!/bin/bash
 # Install credentials, launchd services, and the native menu bar app.
 set -euo pipefail
+umask 077
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$ROOT/bin/language.sh"
 echo_select_language "$ROOT"
 
-LABEL="com.echo.chat"
-MENUBAR_LABEL="com.echo.menubar"
-PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-MENUBAR_PLIST="$HOME/Library/LaunchAgents/$MENUBAR_LABEL.plist"
-UID_NUM="$(id -u)"
-PORT="${ECHO_PORT:-8787}"
 NODE="$(command -v node || true)"
 WITH_MENUBAR=1
 [ "${1:-}" = "--no-menubar" ] && WITH_MENUBAR=0
@@ -30,19 +25,19 @@ NPM="$(dirname "$NODE")/npm"
 [ -x "$NPM" ] || NPM="$(command -v npm || true)"
 [ -n "$NPM" ] || die "$(msg need_npm)"
 [ -f "$ROOT/package-lock.json" ] || die "$(msg missing_lock)"
+AUTH="$("$NODE" "$ROOT/bin/install.mjs" check "$ROOT")" || die "$(msg damaged_profile)"
+# npm ci removes node_modules first, so build dependencies away from a working service.
+WORK="$(mktemp -d "$ROOT/.echo-install.XXXXXXXX")"
+trap 'if [ ! -d "$WORK/previous" ]; then rm -rf "$WORK"; fi' EXIT
+NEXT="$WORK/next"
+mkdir -p "$NEXT/data" "$ROOT/data/logs"
+cp "$ROOT/package.json" "$ROOT/package-lock.json" "$NEXT/"
 info "$(msg install_sdk)"
-( cd "$ROOT" && PATH="$(dirname "$NODE"):$PATH" "$NPM" ci --omit=dev --ignore-scripts ) || die "$(msg install_failed)"
-
-mkdir -p "$ROOT/data/logs" "$ROOT/data/conversations" "$ROOT/data/memory" "$ROOT/data/uploads" "$ROOT/build"
-
-# Reuse the installed bundle to preserve its macOS permissions.
-INSTALLED_APP="$HOME/Library/Application Support/Echo/Echo.app"
-if [ -x "$INSTALLED_APP/Contents/MacOS/EchoBar" ]; then
-  echo "$(msg existing_app "${INSTALLED_APP}")"
-  export ECHO_SKIP_MENUBAR_BUILD=1
-fi
+( cd "$NEXT" && PATH="$(dirname "$NODE"):$PATH" "$NPM" ci --omit=dev --ignore-scripts ) || die "$(msg install_failed)"
+rm "$NEXT/package.json" "$NEXT/package-lock.json"
 
 # 1. Credentials
+KEY=""
 if [ -f "$ROOT/data/echo.env" ]; then
   ok "$(msg existing_env)"
 else
@@ -65,133 +60,60 @@ else
     read -rs KEY; echo
   fi
   if [ -n "$KEY" ]; then
-    umask 077
     {
       echo "$(msg local_creds)"
       printf 'OPENAI_API_KEY=%s\n' "$KEY"
       printf 'OPENAI_BASE_URL=%s\n' "$BASEURL"
-    } > "$ROOT/data/echo.env"
-    chmod 600 "$ROOT/data/echo.env"
-    ok "$(msg env_written "$BASEURL")"
+    } > "$NEXT/data/echo.env"
   else
     info "$(msg key_missing)"
   fi
 fi
 
-# 2. Optional access password
-if node -e 'try {process.exit(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).password ? 0 : 1)} catch {process.exit(1)}' "$ROOT/data/auth.json"; then
+# 2. Optional access password. The shared installer activates login with the new hash.
+PW="${ECHO_PASSWORD:-}"
+if [ "$AUTH" = existing ]; then
   ok "$(msg password_exists)"
-else
+elif [ -z "$PW" ]; then
   printf '%s' "$(msg password_prompt)"
   read -rs PW; echo
-  if [ "${#PW}" -lt 6 ]; then
-    warn "$(msg password_skipped)"
-  else
-    PW="$PW" ROOT="$ROOT" node -e "
-const crypto=require('crypto'),fs=require('fs'),path=require('path')
-const salt=crypto.randomBytes(16).toString('hex')
-const hash=crypto.scryptSync(process.env.PW,salt,64).toString('hex')
-const file=path.join(process.env.ROOT,'data','auth.json')
-let auth={}; try{ auth=JSON.parse(fs.readFileSync(file,'utf8')) }catch{}
-auth.password={salt,hash}; auth.setAt=new Date().toISOString()
-fs.writeFileSync(file,JSON.stringify(auth,null,2),{mode:0o600})
-console.log('ok')
-"
-    ok "$(msg password_saved)"
-  fi
+  if [ "${#PW}" -lt 6 ]; then PW=""; warn "$(msg password_skipped)"; fi
 fi
 
-# --------------------------------------------------------------- 3. launchd
-SAVED_BIND="${ECHO_BIND-$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:ECHO_BIND' "$PLIST" 2>/dev/null || true)}"
-if [ "${ECHO_BIND+x}" ] && [ "$SAVED_BIND" != "all" ]; then SAVED_BIND=local; fi
-BIND_XML=""
-case "$SAVED_BIND" in all|local) BIND_XML="<key>ECHO_BIND</key><string>$SAVED_BIND</string>" ;; esac
-cat > "$PLIST" <<PLISTEOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>$LABEL</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>$NODE</string>
-    <string>$ROOT/server.mjs</string>
-  </array>
-  <key>WorkingDirectory</key><string>$ROOT</string>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>ThrottleInterval</key><integer>5</integer>
-  <key>StandardOutPath</key><string>$ROOT/data/logs/echo.out.log</string>
-  <key>StandardErrorPath</key><string>$ROOT/data/logs/echo.err.log</string>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>PATH</key><string>$(dirname "$NODE"):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-    <key>ECHO_ROOT</key><string>$ROOT</string>
-    <key>ECHO_PORT</key><string>$PORT</string>
-    <key>ECHO_LANGUAGE</key><string>$ECHO_DISPLAY_LANGUAGE</string>
-    $BIND_XML
-  </dict>
-</dict>
-</plist>
-PLISTEOF
-ok "$(msg wrote "$PLIST")"
-
-# 4. Menu bar app
+# 3. Prefer this installation's bundle. A different profile may have an older app.
 MENUBAR_BIN=""
-if [ "$WITH_MENUBAR" = "1" ] && [ "${ECHO_SKIP_MENUBAR_BUILD:-0}" = "0" ]; then
+if [ "$WITH_MENUBAR" = "1" ] && [ -x "$ROOT/Echo.app/Contents/MacOS/EchoBar" ]; then
+  MENUBAR_BIN="$ROOT/Echo.app/Contents/MacOS/EchoBar"
+  ok "$(msg existing_app "$ROOT/Echo.app")"
+elif [ "$WITH_MENUBAR" = "1" ] && [ "${ECHO_SKIP_MENUBAR_BUILD:-0}" = "0" ]; then
   if command -v swiftc >/dev/null 2>&1; then
     info "$(msg build_menu)"
-    if ( cd "$ROOT" && PATH="$(dirname "$NODE"):$PATH" "$NPM" --silent --ignore-scripts run menubar:build ) 2>"$ROOT/data/logs/swiftc.log"; then
+    # Compile into the staging directory, leaving a running menu and helper untouched.
+    cp -R "$ROOT/menubar" "$NEXT/"
+    cp "$ROOT/package.json" "$NEXT/"
+    if ( cd "$NEXT" && PATH="$(dirname "$NODE"):$PATH" "$NPM" --silent --ignore-scripts run menubar:build && [ -x build/EchoBar ] ) 2>"$ROOT/data/logs/swiftc.log"; then
       MENUBAR_BIN="$ROOT/build/EchoBar"
       ok "$(msg built_menu)"
     else
+      rm -rf "$NEXT/build"
       warn "$(msg build_failed)"
     fi
+    rm -rf "$NEXT/menubar" "$NEXT/package.json"
   else
     warn "$(msg need_swift)"
   fi
 fi
 
-if [ -n "$MENUBAR_BIN" ]; then
-  cat > "$MENUBAR_PLIST" <<PLISTEOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>$MENUBAR_LABEL</string>
-  <key>ProgramArguments</key><array><string>$MENUBAR_BIN</string></array>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
-  <key>LimitLoadToSessionType</key><string>Aqua</string>
-  <key>ProcessType</key><string>Interactive</string>
-  <key>StandardOutPath</key><string>$ROOT/data/logs/menubar.out.log</string>
-  <key>StandardErrorPath</key><string>$ROOT/data/logs/menubar.err.log</string>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>ECHO_ROOT</key><string>$ROOT</string>
-    <key>ECHO_PORT</key><string>$PORT</string>
-    <key>ECHO_LANGUAGE</key><string>$ECHO_DISPLAY_LANGUAGE</string>
-    <key>ECHO_SERVICE</key><string>$LABEL</string>
-  </dict>
-</dict>
-</plist>
-PLISTEOF
-  ok "$(msg wrote_menu "$MENUBAR_PLIST")"
-fi
-
-# 5. Startup
-launchctl bootout "gui/$UID_NUM/$LABEL" 2>/dev/null || true
-launchctl bootstrap "gui/$UID_NUM" "$PLIST"
-if [ -n "$MENUBAR_BIN" ]; then
-  launchctl bootout "gui/$UID_NUM/$MENUBAR_LABEL" 2>/dev/null || true
-  launchctl bootstrap "gui/$UID_NUM" "$MENUBAR_PLIST"
-fi
+# 4. Replace dependencies only once setup and launch agent generation succeed.
+PORT="$(ECHO_PASSWORD="$PW" ECHO_INSTALL_NODE="$NODE" ECHO_DISPLAY_LANGUAGE="$ECHO_DISPLAY_LANGUAGE" "$NODE" "$ROOT/bin/install.mjs" install "$ROOT" "$WORK" "$MENUBAR_BIN")" || die "$(msg activation_failed)"
+if [ -n "${KEY:-}" ]; then ok "$(msg env_written "$BASEURL")"; fi
+if [ "$AUTH" = new ] && [ -n "$PW" ]; then ok "$(msg password_saved)"; fi
 sleep 2
 
 echo
 if curl -sf -m 5 "http://127.0.0.1:$PORT/api/health" >/dev/null; then
   ok "$(msg installed_service)"
-  "$ROOT/bin/echo" status
+  ECHO_PORT="$PORT" "$ROOT/bin/echo" status
   echo
   echo "$(msg commands)"
 else

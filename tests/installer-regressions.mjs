@@ -1,106 +1,235 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict'
-import { copyFile, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { scryptSync } from 'node:crypto'
+import { chmod, copyFile, mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 
-const source = await readFile(new URL('../scripts/macos/Install Echo.command', import.meta.url), 'utf8')
-const options = source.match(/^while \[ \$# -gt 0 \]; do\n[\s\S]*?^done$/m)?.[0]
-const copyApp = source.match(/^if \[ -d "\$SRC\/Echo\.app" \]; then\n[\s\S]*?^fi$/m)?.[0]
-const quarantine = source.match(/^APP_PATH="\$TARGET\/Echo\.app"\nif [^\n]*quarantine[^\n]*\n[\s\S]*?^fi$/m)?.[0]
-const credentials = source.slice(source.indexOf('ENV_FILE='), source.indexOf('# ── 4.'))
-assert.ok(options && copyApp && quarantine && credentials.startsWith('ENV_FILE='), 'Installer fragments must be available for the isolated check')
-
-const catalog = await readFile(new URL('../bin/locales/en.sh', import.meta.url), 'utf8')
-const sandbox = await mkdtemp(path.join(os.tmpdir(), 'echo-installer-regression-'))
+const sandbox = await realpath(await mkdtemp(path.join(os.tmpdir(), 'echo-installer-regression-')))
 try {
   const sourceDir = path.join(sandbox, 'package')
-  const target = path.join(sandbox, 'Custom Echo')
-  await mkdir(path.join(sourceDir, 'Echo.app'), { recursive: true })
-  await mkdir(path.join(target, 'Echo.app'), { recursive: true })
-  // Run only the option/copy/quarantine fragments; every external operation is recorded.
-  const script = `
-set -euo pipefail
-SRC="$INSTALLER_TEST_SOURCE"
-TARGET="$INSTALLER_TEST_DEFAULT"
-DO_LAUNCHD=1
-DO_OPEN=1
-ASSUME_YES=0
-UID_NUM=999
-${catalog}
-MENUBAR_LABEL=com.echo.menubar
-record() { printf '%s\\0' "$@" >> "$INSTALLER_TEST_CALLS"; printf '\\0' >> "$INSTALLER_TEST_CALLS"; }
-rm() { record rm "$@"; }
-ditto() { record ditto "$@"; }
-codesign() { record codesign "$@"; }
-xattr() { record xattr "$@"; }
-launchctl() { record launchctl "$@"; }
-ok() { :; }
-info() { :; }
-warn() { :; }
-${options}
-${copyApp}
-${quarantine}
-`
-  for (const noLaunchd of [true, false]) {
-    const callsFile = path.join(sandbox, noLaunchd ? 'no-launchd.calls' : 'launchd.calls')
-    const result = spawnSync('/bin/bash', ['-c', script, 'installer-check', '--target', target, '--no-open', ...(noLaunchd ? ['--no-launchd'] : [])], {
-      encoding: 'utf8',
-      input: 'y\n',
-      timeout: 5000,
-      env: { PATH: '', INSTALLER_TEST_SOURCE: sourceDir, INSTALLER_TEST_DEFAULT: path.join(sandbox, 'unused'), INSTALLER_TEST_CALLS: callsFile },
-    })
-    assert.equal(result.status, 0, result.error?.message ?? result.stderr)
-    const calls = (await readFile(callsFile, 'utf8')).split('\0\0').filter(Boolean).map((call) => call.split('\0'))
-    assert.deepEqual(calls.filter(([name]) => name === 'rm'), [['rm', '-rf', path.join(target, 'Echo.app')]], 'A custom target must never remove /Applications/Echo.app or another installation')
-    assert.deepEqual(calls.filter(([name]) => name === 'ditto'), [['ditto', path.join(sourceDir, 'Echo.app'), path.join(target, 'Echo.app')]])
-    assert.equal(calls.find(([name]) => name === 'codesign')?.at(-1), path.join(target, 'Echo.app'))
-    assert.ok(calls.some(([name, action]) => name === 'xattr' && action === '-dr'), 'The accepted quarantine action must run before checking its launchd guard')
-    assert.deepEqual(calls.filter(([name]) => name === 'launchctl'), noLaunchd ? [] : [['launchctl', 'kickstart', '-k', 'gui/999/com.echo.menubar']], '--no-launchd must also suppress quarantine-triggered restarts')
-    console.log(`✓ custom target and quarantine behavior (${noLaunchd ? '--no-launchd' : 'launchd enabled'})`)
+  const home = path.join(sandbox, 'synthetic home')
+  const custom = path.join(home, 'Custom Echo & <test>')
+  const tools = path.join(sandbox, 'tools')
+  const callsFile = path.join(sandbox, 'calls')
+  const read = (file) => readFile(file, 'utf8')
+  const fixture = async (file, data, mode = 0o600) => {
+    await mkdir(path.dirname(file), { recursive: true })
+    await writeFile(file, data, { mode })
   }
-  await mkdir(path.join(target, 'data'))
-  for (const key of ['fixture-first-key', 'fixture-replacement-key']) {
-    const result = spawnSync('/bin/bash', ['-c', `set -euo pipefail
-TARGET="$INSTALLER_TEST_TARGET"
-ASSUME_YES=1
-${catalog}
-ok() { :; }
-info() { :; }
-${credentials}`], {
-      encoding: 'utf8', timeout: 5000,
-      env: { PATH: '/usr/bin:/bin', LC_ALL: 'en_US.UTF-8', INSTALLER_TEST_TARGET: target, OPENAI_API_KEY: key, OPENAI_BASE_URL: 'https://example.invalid/v1' },
-    })
-    assert.equal(result.status, 0, result.error?.message ?? result.stderr)
-    const envFile = path.join(target, 'data/echo.env')
-    assert.match(await readFile(envFile, 'utf8'), /OPENAI_API_KEY=fixture-first-key\n/, 'An upgrade must retain existing credentials')
-    assert.equal((await stat(envFile)).mode & 0o777, 0o600)
-    console.log(`✓ UTF-8 installer credentials (${key === 'fixture-first-key' ? 'first install' : 'upgrade preserves existing key'})`)
+  const program = (name, data, mode) => fixture(path.join(sourceDir, name), data, mode)
+  const callLog = () => read(callsFile)
+  const stub = (name, body) => fixture(path.join(tools, name), `#!/bin/bash
+printf '%s\\n' "${name} $*" >> "$CALLS"
+${body}`, 0o700)
+  await mkdir(home)
+  await mkdir(tools)
+  await symlink(process.execPath, path.join(tools, 'node'))
+  await stub('launchctl', `case "$1" in
+    print) test -f "$HOME/active-\${2##*/}" ;;
+    bootout) rm -f "$HOME/active-\${2##*/}" ;;
+    bootstrap)
+      label="\${3##*/}"; label="\${label%.plist}"
+      if [ -f "$HOME/fail-$label" ]; then rm "$HOME/fail-$label"; exit 1; fi
+      touch "$HOME/active-$label" ;;
+    kickstart) exit 0 ;;
+    *) exit 99 ;;
+  esac`)
+  await stub('ditto', 'cp -R "$1" "$2"')
+  await stub('codesign', 'test "$1" = --verify && test "$BAD_SIGNATURE" != 1')
+  await stub('xattr', 'exit 0')
+  await stub('sleep', 'exit 0')
+  for (const name of ['open', 'curl', 'zsh']) await stub(name, 'exit 99')
+  await stub('npm', 'test "$1" = ci && test "$BAD_NPM" != 1 && mkdir -p node_modules && touch node_modules/ready')
+  const env = { PATH: tools + ':/usr/bin:/bin', HOME: home, TMPDIR: sandbox, CALLS: callsFile, ECHO_LANGUAGE: 'en', OPENAI_API_KEY: 'fixture-first-key' }
+  const cmd = path.join(sourceDir, 'Install Echo.command')
+  const run = (args, vars = {}, input = 'y\n') => spawnSync('/bin/bash', args, { encoding: 'utf8', timeout: 15000, env: { ...env, ...vars }, input })
+  const install = (vars, offline = true) => run([cmd, '--target', custom, '--no-open', ...(offline ? ['--no-launchd'] : [])], vars)
+  const success = result => assert.equal(result.status, 0, result.error?.message ?? result.stderr + result.stdout)
+  const failure = result => { assert.ifError(result.error); assert.notEqual(result.status, 0, result.stdout) }
+  for (const name of ['bin/echo', 'bin/language.sh', 'bin/install.mjs', 'bin/locales/en.sh', 'bin/locales/zh-CN.sh', 'lib/profile.mjs', 'install.sh']) {
+    await program(name, await read(new URL('../' + name, import.meta.url)))
   }
-  for (const installer of [source, await readFile(new URL('../install.sh', import.meta.url), 'utf8')]) {
-    const plistTemplates = [...installer.matchAll(/cat > "\$[A-Z_]*PLIST" <<PLISTEOF\n([\s\S]*?)\nPLISTEOF/g)]
-    assert.equal(plistTemplates.length, 2)
-    for (const [, template] of plistTemplates) {
-      for (const language of ['zh-CN', 'en']) {
-        const plist = spawnSync('/bin/bash', ['-c', 'cat <<PLISTEOF\n' + template + '\nPLISTEOF'], {
-          env: { ECHO_DISPLAY_LANGUAGE: language, PATH: '/usr/bin:/bin' }, encoding: 'utf8',
-        })
-        assert.equal(plist.status, 0, plist.stderr)
-        assert.ok(plist.stdout.includes('<key>ECHO_LANGUAGE</key><string>' + language + '</string>'), 'Both launch agents must receive the selected language even when launchd has no shell locale')
-      }
-    }
-    const pref = installer.match(/^ *SAVED_BIND=.*\n[\s\S]*?case "\$SAVED_BIND" in [^\n]+/m)?.[0]
-    assert.ok(pref && installer.includes('$BIND_XML'), 'preserve the launchd override in the installed plist')
-    for (const [saved, override, expected] of [['', undefined, ''], ['all', undefined, 'all'], ['all', 'local', 'local'], ['', 'all', 'all'], ['all', '', 'local']]) {
-      const result = spawnSync('/bin/bash', ['-c', `readSaved() { printf '%s' "$PREVIOUS_BIND"; }
-${pref.replace('/usr/libexec/PlistBuddy', 'readSaved')}
-printf '%s' "$BIND_XML"`], { encoding: 'utf8', env: { PLIST: 'fixture.plist', PREVIOUS_BIND: saved, ...(override === undefined ? {} : { ECHO_BIND: override }) } })
-      assert.equal(result.status, 0, result.stderr)
-      assert.equal(result.stdout, expected ? `<key>ECHO_BIND</key><string>${expected}</string>` : '')
-    }
+  await program('Install Echo.command', await read(new URL('../scripts/macos/Install Echo.command', import.meta.url)))
+  for (const file of ['README.md', 'README.zh-CN.md', 'CHANGELOG.md', 'public/index.html', 'docs/file', 'tests/file', 'node_modules/@modelcontextprotocol/sdk/file', 'lib/mcp.mjs']) await program(file, '')
+  for (const cpu of ['arm64', 'x64']) await program(`node_modules/@napi-rs/canvas-darwin-${cpu}/skia.darwin-${cpu}.node`, 'fixture')
+  await program('package.json', '{"name":"echo-assistant"}')
+  await program('package-lock.json', '{}')
+  await program('server.mjs', '// old release')
+  for (const name of ['MacOS/EchoBar', 'Helpers/EchoNoteModel']) await program('Echo.app/Contents/' + name, 'fixture', 0o700)
+
+  const profile = name => path.join(custom, name)
+  const credentials = profile('data/echo.env')
+  const authFile = profile('data/auth.json')
+  const config = profile('config.json')
+  const launched = path.join(home, 'Library/LaunchAgents')
+  const serverPlist = path.join(launched, 'com.echo.chat.plist')
+  const menuPlist = path.join(launched, 'com.echo.menubar.plist')
+  const plist = file => {
+    const converted = spawnSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', file], { encoding: 'utf8' })
+    success(converted)
+    return JSON.parse(converted.stdout)
   }
-  console.log('✓ both installers preserve and override explicit launchd binding preferences')
+  success(install({ ECHO_PASSWORD: 'fixture-original' }))
+  const firstLog = await callLog()
+  assert.doesNotMatch(firstLog, /^(?:launchctl|curl|open|npm|zsh) /m)
+  assert.match(firstLog, /^codesign --verify --deep --strict --all-architectures /m)
+  assert.doesNotMatch(firstLog, /--sign |\/Applications\/Echo.app/)
+  assert.match(firstLog, /^xattr -dr com.apple.quarantine /m)
+  const originalAuth = await read(authFile)
+  const { salt, hash } = JSON.parse(originalAuth).password
+  assert.equal(scryptSync('fixture-original', salt, 64).toString('hex'), hash)
+  assert.deepEqual(JSON.parse(await read(config)), { language: 'en', requirePassword: true })
+  for (const name of [credentials, authFile, config]) assert.equal((await stat(name)).mode & 0o777, 0o600)
+  assert.equal((await stat(profile('data'))).mode & 0o777, 0o700)
+  for (const name of ['bin/echo', 'Echo.app/Contents/MacOS/EchoBar', 'Echo.app/Contents/Helpers/EchoNoteModel']) assert.ok((await stat(profile(name))).mode & 0o100)
+  await assert.rejects(stat(launched), { code: 'ENOENT' })
+  console.log('✓ offline installation verifies the app without re-signing and enables private password login')
+
+  await writeFile(callsFile, '')
+  success(run([cmd, '--target', custom, '--no-launchd', '--yes']))
+  assert.doesNotMatch(await callLog(), /^(?:launchctl|open|curl|npm|xattr -dr) /m, 'An unattended dry install must not launch services, download or remove quarantine')
+  await fixture(profile('data/history'), 'preserve me')
+  await fixture(config, '{"language":"zh-CN","requirePassword":true,"custom":42}')
+  await chmod(credentials, 0o644)
+  await program('server.mjs', '// new release')
+  await program('lib/mcp.mjs', 'throw Error("broken fixture")')
+  failure(install())
+  assert.equal(await read(profile('server.mjs')), '// old release')
+  await program('lib/mcp.mjs', '')
+  const x64 = 'node_modules/@napi-rs/canvas-darwin-x64/skia.darwin-x64.node'
+  await rm(path.join(sourceDir, x64))
+  failure(install())
+  await program(x64, 'fixture')
+  failure(install({ BAD_SIGNATURE: '1' }))
+  assert.equal(await read(profile('server.mjs')), '// old release')
+  failure(run([cmd, '--target', sourceDir]))
+  assert.equal(await read(path.join(sourceDir, 'server.mjs')), '// new release')
+  for (const name of ['config.json', 'data/auth.json', 'data/state.json']) {
+    const saved = await read(profile(name)).catch(() => null)
+    await fixture(profile(name), '{"fixture-private-unparseable"')
+    const failed = install({ ECHO_PASSWORD: 'new-password' })
+    failure(failed)
+    assert.doesNotMatch(failed.stdout + failed.stderr, /fixture-private-unparseable|new-password/)
+    assert.equal(await read(profile(name)), '{"fixture-private-unparseable"')
+    if (saved) await fixture(profile(name), saved)
+    else await rm(profile(name))
+  }
+  await writeFile(callsFile, '')
+  success(install({ OPENAI_API_KEY: 'fixture-new-key', ECHO_PASSWORD: 'ignored-on-upgrade', ECHO_LANGUAGE: 'zh-CN', ECHO_BIND: 'all', ECHO_PORT: '19444' }, false))
+  assert.match(await callLog(), /launchctl kickstart -k gui\/\d+\/com.echo.menubar/)
+  assert.equal((await read(credentials)).includes('fixture-first-key'), true)
+  assert.equal((await stat(credentials)).mode & 0o777, 0o600)
+  assert.equal(await read(authFile), originalAuth)
+  assert.equal(await read(profile('data/history')), 'preserve me')
+  assert.equal(JSON.parse(await read(config)).custom, 42)
+  assert.equal(await read(profile('server.mjs')), '// new release')
+  for (const agent of [serverPlist, menuPlist]) {
+    const vars = plist(agent).EnvironmentVariables
+    assert.equal(vars.ECHO_LANGUAGE, 'zh-CN')
+    assert.equal(vars.ECHO_ROOT, custom)
+    assert.equal(vars.ECHO_PORT, '19444')
+  }
+  assert.equal(plist(serverPlist).EnvironmentVariables.ECHO_BIND, 'all')
+  console.log('✓ upgrades keep data, credentials and custom paths, refusing broken profiles, runtimes and signatures')
+
+  const before = await Promise.all([serverPlist, menuPlist].map(read))
+  const fresh = path.join(home, 'Failed fresh installation')
+  await fixture(path.join(home, 'fail-com.echo.chat'), '')
+  failure(run([cmd, '--target', fresh, '--no-open'], { ECHO_PASSWORD: 'fixture-initial' }))
+  for (const name of ['config.json', 'data/auth.json', 'data/echo.env', 'server.mjs']) await assert.rejects(stat(path.join(fresh, name)), { code: 'ENOENT' })
+  assert.deepEqual(await Promise.all([serverPlist, menuPlist].map(read)), before)
+  await program('server.mjs', '// activation failure')
+  await fixture(path.join(home, 'fail-com.echo.menubar'), '')
+  failure(install({ ECHO_BIND: 'local' }, false))
+  assert.equal(await read(profile('server.mjs')), '// new release')
+  assert.deepEqual(await Promise.all([serverPlist, menuPlist].map(read)), before)
+  for (const label of ['com.echo.menubar', 'com.echo.chat']) await stat(path.join(home, 'active-' + label))
+  assert.deepEqual((await readdir(custom)).filter(n => n.startsWith('.echo-install.')), [])
+  success(install({}, false))
+  assert.equal(plist(serverPlist).EnvironmentVariables.ECHO_BIND, 'all')
+  assert.equal(plist(serverPlist).EnvironmentVariables.ECHO_PORT, '19444')
+  success(install({ ECHO_BIND: '' }, false))
+  assert.equal(plist(serverPlist).EnvironmentVariables.ECHO_BIND, 'local')
+  console.log('✓ failed launchd upgrades restore both services and program files, with saved bind and port preserved')
+
+  const shell = path.join(sourceDir, 'install.sh')
+  await fixture(path.join(sourceDir, 'data/echo.env'), 'OPENAI_API_KEY=example')
+  await fixture(path.join(sourceDir, 'config.json'), '{"unrelated":true}')
+  failure(run([shell, '--no-menubar'], { BAD_NPM: '1' }))
+  await stat(path.join(sourceDir, 'node_modules/@modelcontextprotocol/sdk/file'))
+  success(run([shell, '--no-menubar'], { ECHO_BIND: 'local' }, 'source-password\n'))
+  assert.equal(JSON.parse(await read(path.join(sourceDir, 'config.json'))).requirePassword, true)
+  assert.equal(JSON.parse(await read(path.join(sourceDir, 'config.json'))).unrelated, true)
+  assert.equal(plist(serverPlist).EnvironmentVariables.ECHO_ROOT, sourceDir)
+  await stat(path.join(sourceDir, 'node_modules/ready'))
+  console.log('✓ source setup preserves working dependencies on npm failure and activates requested password login')
+  // Exercise the actual uninstaller against an older packaged layout (no helper).
+  const uninstallCommand = path.join(sourceDir, 'Uninstall Echo.command')
+  await program('Uninstall Echo.command', await read(new URL('../scripts/macos/Uninstall Echo.command', import.meta.url)))
+  const uninstall = (dir, answer = 'y\n') => run([uninstallCommand, '--target', dir], {}, answer)
+  await writeFile(callsFile, '')
+  for (const unsafe of [home, sourceDir, profile('data')]) failure(uninstall(unsafe))
+  await symlink(custom, path.join(home, 'alias'))
+  failure(uninstall(path.join(home, 'alias') + '/'))
+  await fixture(profile('menubar/main.swift'), 'source checkout')
+  failure(uninstall(custom))
+  await rm(profile('menubar'), { recursive: true })
+  success(uninstall(custom, 'n\n'))
+  assert.equal(await callLog(), '')
+  assert.equal(await read(profile('data/history')), 'preserve me')
+  await rm(profile('Echo.app/Contents/Helpers'), { recursive: true })
+  await fixture(profile('unrelated.txt'), 'unrelated')
+  success(uninstall(custom))
+  assert.equal(await read(profile('unrelated.txt')), 'unrelated')
+  for (const removed of [profile('data'), profile('Echo.app'), menuPlist]) await assert.rejects(stat(removed), { code: 'ENOENT' })
+  assert.equal(plist(serverPlist).EnvironmentVariables.ECHO_ROOT, sourceDir)
+  assert.doesNotMatch(await callLog(), /com\.echo\.chat/)
+  assert.match(await callLog(), /launchctl bootout gui\/\d+\/com.echo.menubar/)
+  console.log('✓ uninstall requires a verified installed copy, preserves unrelated files and other profiles’ services')
+
+  const packager = await read(new URL('../scripts/macos-package.sh', import.meta.url))
+  const signing = packager.slice(packager.indexOf('verify_bundle()'), packager.indexOf('ok "$(msg assembled'))
+  assert.ok(signing.startsWith('verify_bundle()'))
+  const sign = vars => run(['-c', `set -euo pipefail
+APP="$TEST_APP"
+msg() { echo "$*"; }
+ok() { echo "$*"; }
+info() { echo "$*"; }
+die() { exit 1; }
+lipo() { echo "lipo $*"; test "$FAIL_ARCH" != 1; }
+codesign() {
+  echo "codesign $*"
+  case "$1" in
+    --force) test "$FAIL_SIGN" != 1 ;;
+    --display) echo 'Authority=Developer ID Application: Synthetic' ;;
+    --verify) test "$FAIL_VERIFY" != 1 ;;
+  esac
+}
+${signing}`], {
+    TEST_APP: path.join(sourceDir, 'Echo.app'), FAIL_ARCH: '0', FAIL_SIGN: '0', FAIL_VERIFY: '0', ...vars,
+  })
+  const local = sign({})
+  success(local)
+  assert.match(local.stdout, /local_signed/)
+  for (const identity of ['', '-']) failure(sign({ ECHO_SIGN_IDENTITY: identity }))
+  const developer = sign({ ECHO_SIGN_IDENTITY: 'Developer ID Application: Synthetic' })
+  success(developer)
+  assert.equal(developer.stdout.match(/--options runtime --timestamp/g)?.length, 2)
+  assert.equal(developer.stdout.match(/-verify_arch arm64 x86_64/g)?.length, 2)
+  assert.match(developer.stdout, /Helpers\/EchoNoteModel[\s\S]+--force --sign [^\n]+Echo\.app\n/)
+  for (const flag of ['FAIL_ARCH', 'FAIL_SIGN', 'FAIL_VERIFY']) {
+    const rejected = sign({ ECHO_SIGN_IDENTITY: 'Developer ID Application: Synthetic', [flag]: '1' })
+    failure(rejected)
+    assert.doesNotMatch(rejected.stdout, /--sign - |local_signed/)
+  }
+  console.log('✓ signing requires universal binaries and valid signatures, with no fallback from Developer ID')
+
+
+  const target = path.join(sandbox, 'CLI fixture')
+  await mkdir(target)
+
   const buildMenu = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).scripts['menubar:build']
   for (const arch of ['x86_64', 'arm64']) {
     // A helper compiler failure must not hide a working menu or leave an outdated executable in use.
@@ -138,12 +267,12 @@ ${buildMenu}`], { cwd: sandbox, encoding: 'utf8', env: { PATH: '/bin:/usr/bin', 
     const content = 'Meeting with 阿明 — 100% ready'
     assert.ok(format({ result: { acted: true, message: { content } } }).stdout.includes(content))
   }
-  const fixture = path.join(sandbox, 'listener-fixture.sh')
-  await writeFile(fixture, `pgrep() { return 1; }
+  const listenerFixture = path.join(sandbox, 'listener-fixture.sh')
+  await writeFile(listenerFixture, `pgrep() { return 1; }
 curl() { case "$*" in */api/health*) printf %s "$FAKE_HEALTH" ;; */api/summary*) printf %s "$FAKE_SUMMARY" ;; *) return 1 ;; esac; }`)
   for (const [address, lanUrl] of [['127.0.0.1', null], ['0.0.0.0', 'http://192.0.2.2:19444']]) {
     const result = spawnSync('/bin/bash', [cli, 'status'], { encoding: 'utf8', env: {
-      HOME: sandbox, PATH: path.dirname(process.execPath) + ':/usr/bin:/bin', BASH_ENV: fixture,
+      HOME: sandbox, PATH: path.dirname(process.execPath) + ':/usr/bin:/bin', BASH_ENV: listenerFixture,
       FAKE_HEALTH: JSON.stringify({ ok: true, listener: { address, port: 19444 } }),
       FAKE_SUMMARY: JSON.stringify({ ok: true, listener: { lanUrl } }),
     } })
