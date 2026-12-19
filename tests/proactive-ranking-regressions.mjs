@@ -14,7 +14,7 @@ after(() => fs.rm(root, { recursive: true, force: true }))
 const { saveConfig } = await import('../lib/config.mjs')
 const { appendMessage, createConversation, mutateState, readState } = await import('../lib/store.mjs')
 const { contentFeedback, contentTopicKey } = await import('../lib/agency.mjs')
-const { rankProactiveContent } = await import('../lib/proactive-content.mjs')
+const { rankProactiveContent, selectAhead } = await import('../lib/proactive-content.mjs')
 const { proactivePreview, proactiveTick } = await import('../lib/proactive.mjs')
 const now = new Date(2026, 5, 17, 12).getTime()
 const ago = days => new Date(now - days * 86400000).toISOString()
@@ -22,6 +22,83 @@ const cfg = { memory: { enabled: true, inject: true }, screen: { enabled: true, 
 const project = { id: 'project_a', text: 'Aurora workshop', kind: 'project', status: 'active', last_seen: ago(0), importance: 2 }
 const turn = (days, text = 'Aurora workshop.') => ({ text, createdAt: ago(days) })
 const rank = (turns, more) => rankProactiveContent({ cfg, state: {}, facts: [project], now, turns, ...more })
+
+const action = { ...project, text: 'Draft the Aurora workshop invitation' }
+const ahead = (more) => selectAhead({ cfg, state: {}, facts: [action], now, turns: [turn(0), turn(1)], ...more })
+const frame = (id, minutes, excerpt) => ({ id, source: 'screen:Editor', observedAt: ago(minutes / 1440), excerpt })
+const first = frame('first', 8, 'Reviewing Aurora workshop dates PRIVATE TRACE')
+const last = frame('last', 1, 'Aurora workshop invitation copy PRIVATE ACTIVITY')
+const activity = (...evidence) => ({ app: 'Editor', freshness: 'fresh', evidence })
+
+test('ahead returns only a corroborated project and stable key, never private trace or chat text', () => {
+  const { materialKey: key } = rank([turn(0), turn(1)], { facts: [action] }).selection
+  const result = { key, anchorId: action.id, text: action.text }
+  assert.deepEqual(ahead({ turns: [turn(1), turn(0, 'Aurora workshop PRIVATE CHAT')] }), { ...result, reason: 'recurring' })
+  for (const context of [
+    { turns: [turn(1)], screen: activity(last) },
+    { turns: [], screen: activity(first, last) },
+  ]) assert.deepEqual(ahead(context), { ...result, reason: 'activity', screenId: last.id })
+  const chinese = { ...action, text: '需要给设计周团队发邮件确认报名' }
+  const turns = [turn(1, '设计周团队报名进度'), turn(0, '再看一下设计周团队报名')]
+  assert.equal(ahead({ facts: [chinese], turns }).text, chinese.text)
+  assert.equal(ahead({ facts: [chinese], turns: [turn(0, '设计周团队报名邮件已经发了'), turns[0]] }), null)
+})
+
+test('ahead requires a fresh, open task and independent permitted signals', () => {
+  for (const patch of [{ kind: 'reference' }, { status: 'faded' }, { status: 'deleted' }, { last_seen: ago(31) },
+    { source: 'screen:digest' }, { source: 'screen:Mail' }, { sources: ['screen:Editor'] }, { tags: ['screen'] },
+    { text: 'Aurora workshop' }, { text: 'Draft the Aurora workshop invitation — completed' }]) {
+    assert.equal(ahead({ facts: [{ ...action, ...patch }] }), null)
+  }
+  for (const turns of [[turn(0), turn(0)], [turn(5), turn(4)], [turn(0), turn(15)],
+    [turn(0), { ...turn(1), role: 'assistant' }], [turn(0), { ...turn(1), other: true }],
+    [turn(0, 'Aurora'), turn(1, 'workshop')]]) assert.equal(ahead({ turns }), null)
+  assert.equal(ahead({ facts: [{ ...action, text: 'Draft an email about the Aurora workshop' }],
+    turns: [turn(0, 'Draft an email about parking'), turn(1, 'Draft an email about tickets')] }), null)
+  for (const status of ['already sent', 'blocked', 'cancelled', 'no longer needed']) {
+    assert.equal(ahead({ turns: [turn(1), turn(0, 'Aurora workshop ' + status), turn(2)], screen: activity(first, last) }), null)
+  }
+  for (const memory of [{ enabled: false }, { enabled: true, inject: false }]) assert.equal(ahead({ cfg: { ...cfg, memory } }), null)
+  const research = { enabled: true, discoverChats: true, enabledAt: ago(2) }
+  const side = (settings) => ahead({ cfg: { ...cfg, proactive: { research: settings } }, turns: [turn(0), { ...turn(1), other: true }] })
+  assert.equal(side(research).reason, 'recurring')
+  assert.equal(side({ ...research, enabledAt: ago(0) }), null)
+})
+
+test('ahead cannot infer a task from a single, stale, blocked or repeated screen sample', () => {
+  for (const screen of [activity(last), activity({ ...first, id: last.id }, last), activity({ ...first, excerpt: last.excerpt }, last),
+    activity({ ...first, observedAt: ago(1.5 / 1440) }, last), activity({ ...first, observedAt: ago(40 / 1440) }, last),
+    activity({ ...first, source: 'screen:Private Mail' }, last), activity({ ...first, blocked: true }, last),
+    activity(first, { ...last, blocked: true }), activity(first, { ...last, sensitive: true }),
+    activity(first, { ...last, excerpt: 'Unrelated project' }), activity(first, { ...last, excerpt: 'Aurora workshop cancelled' }),
+    { ...activity(first, last), freshness: 'stale' }, { ...activity(first, last), app: 'Private' }]) {
+    assert.equal(ahead({ turns: [], screen }), null)
+  }
+  assert.equal(ahead({ turns: [], screen: activity(first, last), cfg: { ...cfg, screen: { enabled: false } } }), null)
+})
+
+test('review can revalidate only its retained screen evidence and still honors revocation', () => {
+  const screen = { ...activity(first, last), freshness: 'stale' }
+  const review = { turns: [], screen, reviewScreenId: last.id }
+  assert.deepEqual(ahead(review), ahead({ turns: [], screen: activity(first, last) }))
+  for (const reviewScreenId of ['', undefined, first.id, 'other']) assert.equal(ahead({ ...review, reviewScreenId }), null)
+  assert.equal(ahead({ ...review, screen: {} }), null)
+  assert.equal(ahead({ ...review, screen: { ...screen, evidence: [first, { ...last, blocked: true }] } }), null)
+  assert.equal(ahead({ ...review, cfg: { ...cfg, screen: { enabled: false } } }), null)
+})
+
+test('ahead honors topic feedback and tracked goals, then skips previously attempted keys', () => {
+  const topicKey = contentTopicKey('proactive', action.text)
+  const bad = { topicKey, anchorId: action.id, kind: 'follow_up', reward: 0, utilityAt: ago(1) }
+  for (const state of [{ agency: { mutedTopics: { [topicKey]: {} } } }, { agency: { outcomes: { bad } } },
+    { commitments: [{ title: action.text }] }]) assert.equal(ahead({ state }), null)
+  const other = { ...action, text: 'Confirm the Aurora workshop venue', id: 'other', importance: 1 }
+  const facts = [action, other]
+  const winner = ahead({ facts })
+  assert.equal(winner.anchorId, action.id)
+  assert.equal(ahead({ facts, exclude: new Set([winner.key]) }).anchorId, other.id)
+  assert.equal(ahead({ exclude: new Set([winner.key]) }), null)
+})
 
 test('recent, recurring user interests outweigh a one-day burst and fade over time', () => {
   const once = rank([turn(0)])
