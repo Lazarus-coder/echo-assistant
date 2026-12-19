@@ -32,16 +32,17 @@ enum NoteModel {
             guard data.count <= limit else { return nil }
         }
         let input = try JSONDecoder().decode([String: String].self, from: data)
-        guard input.count == 2,
+        let ahead = input["mode"] == "ahead"
+        guard input.count == (ahead ? 3 : 2),
               let instruction = input["instruction"], !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let prompt = input["prompt"], !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               SystemLanguageModel.default.isAvailable else { return nil }
 
-        let kinds = ["draft", "checklist", "question"]
+        let kinds = ahead ? ["draft", "checklist", "skip"] : ["draft", "checklist", "question"]
         let schema = try GenerationSchema(root: .init(name: "Preparation", properties: [
-            .init(name: "needsDecision", description: "True only if the note explicitly says the user still has to make a choice. If true, ask them one question instead of drafting.",
+            .init(name: "needsDecision", description: ahead ? "True if a decision is needed before producing useful work. In that case skip." : "True only if the note explicitly says the user still has to make a choice. If true, ask them one question instead of drafting.",
                   schema: .init(type: Bool.self)),
-            .init(name: "kind", description: "Draft for a message, checklist for a task, question for an essential missing detail.",
+            .init(name: "kind", description: ahead ? "Draft for a message, checklist for a task, skip for uncertainty." : "Draft for a message, checklist for a task, question for an essential missing detail.",
                   schema: .init(name: "Kind", anyOf: kinds)),
             .init(name: "text", description: "Ready-to-use plain text without headings. Put each checklist step on its own line.",
                   schema: .init(type: String.self)),
@@ -52,7 +53,7 @@ enum NoteModel {
         guard response.content.isComplete else { return nil }
         let needsDecision = try response.content.value(Bool.self, forProperty: "needsDecision")
         let kind = try response.content.value(String.self, forProperty: "kind")
-        guard !needsDecision || kind != "draft" else { return nil }
+        guard kind != "skip", !needsDecision || (!ahead && kind != "draft") else { return nil }
         let text = try response.content.value(String.self, forProperty: "text").trimmingCharacters(in: .whitespacesAndNewlines)
         guard kinds.contains(kind), (1...1200).contains(text.utf16.count),
               !text.unicodeScalars.contains(where: { $0.properties.isBidiControl ||

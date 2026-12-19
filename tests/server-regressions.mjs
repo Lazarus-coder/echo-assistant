@@ -158,6 +158,11 @@ try {
         }
         let selected
         try { selected = JSON.parse(body.messages.at(-1).content) } catch {}
+        if (selected?.project?.includes('Aurora workshop')) {
+          if (redirect !== 'error') throw new Error('No redirects for background drafts')
+          const content = JSON.stringify({ kind: 'draft', text: 'Could you confirm catering for the Aurora workshop?' })
+          return Response.json({ choices: [{ message: { content } }] })
+        }
         const wording = selected?.topic?.startsWith('Policy fixture ')
           ? { message: 'Review the next step for ' + selected.topic + '.', quote: selected.topic } : []
         return Response.json({ choices: [{ message: { content: JSON.stringify(wording) } }] })
@@ -263,6 +268,67 @@ try {
     method: 'PATCH', headers: { 'content-type': 'application/json', 'x-echo-request': 'echo' },
     body: JSON.stringify(body), signal: AbortSignal.timeout(5000),
   })
+  await test('local opt-in turns two permitted traces into one private draft without a note or chat', async () => {
+    const get = async route => (await fetch(base + '/api/' + route)).json()
+    const url = base + '/api/ahead'
+    const headers = { 'content-type': 'application/json', 'x-echo-request': 'echo' }
+    const remote = { ...headers, origin: 'https://other.invalid' }
+    const settings = await get('ahead?settings=1')
+    assert.equal(settings.enabled, false)
+    assert.equal(settings.destination, 'provider')
+    assert.equal(settings.item, undefined)
+    const enable = (key, h = headers) => fetch(url, { method: 'PUT', headers: h, body: JSON.stringify({ enabled: true, destinationKey: key }) })
+    assert.equal((await enable(settings.destinationKey, remote)).status, 403)
+    assert.equal((await enable('stale')).status, 409)
+    assert.equal((await enable(settings.destinationKey, {})).status, 403)
+    assert.equal((await post('ahead', {})).status, 404)
+    const initial = (await get('settings')).config
+    const statePath = path.join(dataDir, 'state.json')
+    const before = await fs.readFile(statePath)
+    const work = path.join(dataDir, 'memory', 'working.jsonl')
+    const project = 'Email the Aurora workshop team to confirm catering.'
+    const observation = (await (await post('memory/observation', { text: project, kind: 'project' })).json()).observation
+    const rows = [8, 1].map((minutes, i) => ({ id: 'trace' + i, app: 'Editor', ts: new Date(Date.now() - minutes * 60000).toISOString(),
+      activity: ['Reviewing Aurora workshop dates PRIVATE_TRACE', 'Editing Aurora workshop invitation PRIVATE_ACTIVITY'][i] }))
+    await fs.writeFile(work, rows.map(row => JSON.stringify(row)).join('\n') + '\n')
+    await patch('settings', { config: { memory: { inject: true }, screen: { enabled: true },
+      proactive: { enabled: true, quietHours: { start: '00:00', end: '00:00' } } } })
+    try {
+      assert.equal((await get('ahead')).item, null)
+      assert.equal((await enable(settings.destinationKey)).status, 200)
+      const item = await waitUntil(async () => (await get('ahead')).item)
+      assert.deepEqual(item, { id: item.id, kind: 'draft', text: 'Could you confirm catering for the Aurora workshop?', project, reason: 'activity' })
+      assert.equal((await get('summary')).aheadReady, true)
+      assert.equal((await get('bootstrap')).aheadReady, true)
+      assert.equal((await get('ahead?settings=1')).item, undefined)
+      assert.deepEqual(await get('notes'), { notes: [] })
+      for (const path of ['summary', 'bootstrap', 'brief', 'backup']) {
+        const response = await fetch(base + '/api/' + path, { headers: remote })
+        assert.doesNotMatch(await response.text(), /aheadReady|Could you confirm catering/)
+      }
+      assert.equal((await fetch(url, { headers: remote })).status, 403)
+      const target = url + '/' + item.id
+      assert.equal((await fetch(target, { method: 'DELETE', headers: remote })).status, 403)
+      await fs.appendFile(work, JSON.stringify({ ...rows[1], id: 'later', app: 'Browser', activity: 'Reading' }) + '\n')
+      assert.equal((await get('ahead')).item.id, item.id)
+      assert.equal((await fetch(target, { method: 'DELETE', headers })).status, 200)
+      assert.equal((await get('ahead')).item, null)
+      assert.equal((await get('summary')).aheadReady, false)
+      const calls = (await jsonLines(requestsFile)).filter(row => row.messages?.at(-1)?.content.includes('Aurora workshop'))
+      assert.equal(calls.length, 1)
+      assert.deepEqual(JSON.parse(calls[0].messages[1].content), { project })
+      assert.doesNotMatch(JSON.stringify(calls), /PRIVATE_TRACE|PRIVATE_ACTIVITY/)
+      assert.doesNotMatch(await fs.readFile(statePath, 'utf8'), /Could you confirm catering/)
+    } finally {
+      await fetch(url, { method: 'PUT', headers, body: JSON.stringify({ enabled: false }) })
+      await patch('settings', { config: { memory: { inject: false }, screen: { enabled: false },
+        proactive: { enabled: false, quietHours: initial.proactive.quietHours } } })
+      await fetch(base + '/api/memory/observation/' + observation.id, { method: 'DELETE', headers })
+      await fs.rm(work, { force: true })
+      await fs.writeFile(statePath, before)
+    }
+  })
+
   await test('switching languages persists the profile and localizes assets, generated titles and provider instructions', async () => {
     const read = async route => {
       const response = await fetch(base + '/api/' + route)
@@ -1130,7 +1196,16 @@ try {
     const delayed = http.request(base + '/api/notes', { method: 'POST', headers: { ...noteHeaders, expect: '100-continue' } })
     delayed.flushHeaders()
     await once(delayed, 'continue')
+    const consent = await (await fetch(base + '/api/ahead?settings=1')).json()
+    const pending = http.request(base + '/api/ahead', { method: 'PUT', headers: { ...noteHeaders, expect: '100-continue' } })
+    pending.flushHeaders()
+    await once(pending, 'continue')
     assert.equal((await post('memory/wipe', wipeAll)).status, 200)
+    pending.end(JSON.stringify({ enabled: true, destinationKey: consent.destinationKey }))
+    const [rejected] = await once(pending, 'response')
+    rejected.resume()
+    assert.equal(rejected.statusCode, 409)
+    assert.equal((await (await fetch(base + '/api/ahead')).json()).enabled, false)
     assert.ok(await menuRevision() > beforeReset)
     delayed.end(JSON.stringify(input))
     const [response] = await once(delayed, 'response')

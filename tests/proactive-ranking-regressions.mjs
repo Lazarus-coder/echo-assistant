@@ -81,6 +81,7 @@ test('review can revalidate only its retained screen evidence and still honors r
   const screen = { ...activity(first, last), freshness: 'stale' }
   const review = { turns: [], screen, reviewScreenId: last.id }
   assert.deepEqual(ahead(review), ahead({ turns: [], screen: activity(first, last) }))
+  assert.equal(ahead({ ...review, screen: activity(first, last, frame('finished', 0, 'Aurora workshop sent')) }), null)
   for (const reviewScreenId of ['', undefined, first.id, 'other']) assert.equal(ahead({ ...review, reviewScreenId }), null)
   assert.equal(ahead({ ...review, screen: {} }), null)
   assert.equal(ahead({ ...review, screen: { ...screen, evidence: [first, { ...last, blocked: true }] } }), null)

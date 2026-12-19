@@ -79,6 +79,7 @@ import { pruneStorage, storageStats, sweepTempCaptures, ensureStorageDirs, priva
 import { record, metricsSummary } from './lib/metrics.mjs'
 import { polishText, MODES } from './lib/polish.mjs'
 import { prepareNote, noteDestination, cancelNotePreparation, cancelNotePreparations, failInterruptedNotes } from './lib/note-preparation.mjs'
+import { aheadSettings, aheadReady, cancelAhead, dismissAhead, prepareAhead, readAheadItem, setAhead } from './lib/ahead.mjs'
 import { ingestFrame, companionStatus, pendingBubbles, setCompanion, openBubble, dismissBubble, expireBubble } from './lib/companion.mjs'
 import {
   UPSTREAM_PRESETS,
@@ -710,15 +711,15 @@ function validNoteReminder(value) {
 }
 
 // A POST body or authentication check can finish after a full reset has already returned.
-let notesGeneration = 0
+let resetGeneration = 0
 // Invalidate the menu bar's app list through its existing summary poll, including after a restart.
 let reminderRevision = bootedAt
-function checkNotesGeneration(started) {
-  if (wiping || started !== notesGeneration) throw Object.assign(new Error('privacy_reset_running'), { status: 409 })
+function checkResetGeneration(started) {
+  if (wiping || started !== resetGeneration) throw Object.assign(new Error('privacy_reset_running'), { status: 409 })
 }
 
 async function api(req, res, url) {
-  const startedGeneration = notesGeneration
+  const startedGeneration = resetGeneration
   const seg = url.pathname.split('/').filter(Boolean) // ['api', ...]
   const method = req.method
   cfg = await loadConfig()
@@ -775,6 +776,7 @@ async function api(req, res, url) {
       version: VERSION,
       config: publicConfig(cfg, req),
       localTools: isLocalToolsRequest(req),
+      ...(isLocalToolsRequest(req) ? { aheadReady: aheadReady(cfg, await readState()) } : {}),
       conversations,
       main: conversations.find((c) => c.id === MAIN_ID) ?? null,
       memory: await memoryStats(),
@@ -799,6 +801,7 @@ async function api(req, res, url) {
       ok: true,
       listener: describeListener(server.address()),
       ...(req.headers['x-echo-local'] && isLocalToolsRequest(req) ? { reminderRevision } : {}),
+      ...(isLocalToolsRequest(req) ? { aheadReady: aheadReady(cfg, state) } : {}),
       version: VERSION,
       language: cfg.language,
       busy: inflight.size,
@@ -860,6 +863,7 @@ async function api(req, res, url) {
     if (patch.memory?.profile) patch = applyProfilePatch(patch, patch.memory.profile)
     const written = await writeEnvValues(env)
     cfg = await saveConfig(patch)
+    if (patch.upstream || written.length || patch.memory || patch.screen || patch.proactive) cancelAhead()
     if (patch.proactive?.research) {
       if (!cfg.proactive.research.enabled || !cfg.proactive.research.discoverChats) await cancelDiscovery(runtimeText('server.researchPermissionChanged'))
       if (!cfg.proactive.research.enabled) {
@@ -1029,6 +1033,7 @@ async function api(req, res, url) {
   if (method === 'PATCH' && p === 'screen') {
     const body = await readBody(req)
     const screen = await setScreenConfig(body.screen ?? body)
+    cancelAhead()
     return send(res, 200, { screen, status: await screenStatus() })
   }
   if (method === 'POST' && p === 'screen/capture') {
@@ -1049,6 +1054,32 @@ async function api(req, res, url) {
     return send(res, 200, { report, swept, stats: await storageStats() })
   }
 
+  if (seg[1] === 'ahead') {
+    if (!isLocalToolsRequest(req)) return send(res, 403, { error: 'local_tools_only' })
+    if (backgroundSuspended) return send(res, 409, { error: 'privacy_reset_running' })
+    if (method === 'GET' && p === 'ahead') {
+      const state = await readState()
+      const settings = aheadSettings(cfg, state)
+      if (url.searchParams.get('settings') === '1') return send(res, 200, settings)
+      const item = await readAheadItem(state)
+      checkResetGeneration(startedGeneration)
+      return send(res, 200, { ...settings, item })
+    }
+    if (method === 'PUT' && p === 'ahead') {
+      const body = await readBody(req)
+      checkResetGeneration(startedGeneration)
+      if (typeof body?.enabled !== 'boolean') return send(res, 400, { error: 'invalid_setting' })
+      if (!await setAhead(cfg, body.enabled, body.destinationKey)) return send(res, 409, { error: 'destination_changed' })
+      if (body.enabled) kickAhead()
+      return send(res, 200, { enabled: body.enabled })
+    }
+    if (method === 'DELETE' && seg.length === 3) {
+      await dismissAhead(seg[2])
+      return send(res, 200, { ok: true })
+    }
+    return send(res, 404, { error: 'unknown route' })
+  }
+
   if (seg[1] === 'notes') {
     if (!isLocalToolsRequest(req)) return send(res, 403, { error: 'local_tools_only' })
     if (url.pathname.includes('//')) return send(res, 404, { error: 'unknown route' })
@@ -1062,10 +1093,10 @@ async function api(req, res, url) {
         const canPrompt = !inflight.size && !inQuietHours(now, cfg.proactive?.quietHours) &&
           !(Date.parse(attention?.pausedUntil) > now) &&
           !(screen?.freshness === 'fresh' && ['meeting', 'deep'].includes(screen.focus))
-        checkNotesGeneration(startedGeneration)
+        checkResetGeneration(startedGeneration)
         return send(res, 200, { reminders, canPrompt })
       }
-      checkNotesGeneration(startedGeneration)
+      checkResetGeneration(startedGeneration)
       if (p === 'notes') return send(res, 200, { notes })
       const id = noteId(seg[2])
       const note = notes.find((item) => item.id === id)
@@ -1085,7 +1116,7 @@ async function api(req, res, url) {
       const destination = prepare ? noteDestination(await loadConfig()) : null
       let note, created = false
       await mutateState((state) => {
-        checkNotesGeneration(startedGeneration)
+        checkResetGeneration(startedGeneration)
         const notes = state.notes ??= []
         note = notes.find((n) => n.id === id)
         if (note) {
@@ -1101,7 +1132,7 @@ async function api(req, res, url) {
         created = true
         notes.unshift(note)
       })
-      checkNotesGeneration(startedGeneration)
+      checkResetGeneration(startedGeneration)
       if (created && remindIn) reminderRevision++
       if (created && prepare) prepareNote(note, destination)
       return send(res, 200, { note })
@@ -1109,7 +1140,7 @@ async function api(req, res, url) {
     if (method === 'DELETE' && (seg.length === 3 || (seg.length === 4 && seg[3] === 'reminder'))) {
       const id = noteId(seg[2])
       await mutateState((state) => {
-        checkNotesGeneration(startedGeneration)
+        checkResetGeneration(startedGeneration)
         cancelNotePreparation(id)
         if (seg.length === 4) {
           const note = state.notes?.find((item) => item.id === id)
@@ -1117,7 +1148,7 @@ async function api(req, res, url) {
           if (note) delete note.remindIn
         } else state.notes = (state.notes ?? []).filter((note) => note.id !== id)
       })
-      checkNotesGeneration(startedGeneration)
+      checkResetGeneration(startedGeneration)
       reminderRevision++
       return send(res, 200, { ok: true })
     }
@@ -1169,7 +1200,7 @@ async function api(req, res, url) {
       note: runtimeText('server.backupExcludesCredentials'),
     }
     if (isLocalToolsRequest(req)) {
-      checkNotesGeneration(startedGeneration)
+      checkResetGeneration(startedGeneration)
       bundle.notes = state.notes ?? []
     }
     res.writeHead(200, {
@@ -1252,6 +1283,7 @@ async function api(req, res, url) {
     if (password) patch.requirePassword = true
     const written = await writeEnvValues(providerSettings(patch, envValues))
     cfg = await saveConfig(patch)
+    cancelAhead()
     if (password) {
       await setPassword(password)
       await createSession(res)
@@ -1354,6 +1386,7 @@ async function api(req, res, url) {
     const body = await readBody(req)
     const target = await forgetById(String(body.id ?? ''), String(body.why ?? runtimeText('server.forgetByUser')))
     if (!target) return send(res, 404, { error: 'not found' })
+    cancelAhead()
     return send(res, 200, { ok: true, forgotten: { id: target.id, text: target.text }, stats: await memoryStats() })
   }
   if (method === 'POST' && p === 'memory/protect') {
@@ -1410,6 +1443,7 @@ async function api(req, res, url) {
   if (seg[1] === 'memory' && seg[2] === 'observation' && seg[3] && method === 'DELETE') {
     const ok = await deleteObservation(seg[3])
     if (!ok) return send(res, 404, { error: 'not found' })
+    cancelAhead()
     return send(res, 200, { ok: true, stats: await memoryStats() })
   }
   if (method === 'POST' && p === 'memory/search') {
@@ -1507,6 +1541,7 @@ async function api(req, res, url) {
     }
     if (backgroundSuspended) return send(res, 409, { error: 'privacy_reset_running' })
     await setTopicMute(topicKey, selection)
+    if (muted) cancelAhead()
     return send(res, 200, { topicKey, muted })
   }
   if (method === 'POST' && p === 'proactive/run') {
@@ -1516,6 +1551,7 @@ async function api(req, res, url) {
   if (method === 'PATCH' && p === 'proactive') {
     const body = await readBody(req)
     cfg = await saveConfig({ proactive: { enabled: Boolean(body.enabled) } })
+    if (!cfg.proactive.enabled) cancelAhead()
     return send(res, 200, await proactiveStatus({ busyConversations }))
   }
 
@@ -1554,6 +1590,7 @@ async function wipeEverything({ includeConversations = false, local = false } = 
   if (wiping) throw Object.assign(new Error(runtimeText('server.wipeInProgress')), { status: 409 })
   wiping = true
   backgroundSuspended = true
+  cancelAhead()
   if (includeConversations && local) cancelNotePreparations()
   try {
   await cancelDiscovery(runtimeText('server.privacyReset'))
@@ -1564,6 +1601,7 @@ async function wipeEverything({ includeConversations = false, local = false } = 
   // Revoke background work before any file I/O so an in-flight run cannot restore it.
   await mutateState((s) => {
     if (includeConversations && local) delete s.notes
+    delete s.ahead
     s.commitments = []
     s.preparations = []
     s.commitmentWork = { runs: [] }
@@ -1615,10 +1653,8 @@ async function wipeEverything({ includeConversations = false, local = false } = 
   if (cfg.proactive?.research?.enabled) cfg = await saveConfig({ proactive: { research: { enabledAt: nowIso() } } })
   return counts
   } finally {
-    if (includeConversations && local) {
-      notesGeneration++
-      reminderRevision++
-    }
+    resetGeneration++
+    if (includeConversations && local) reminderRevision++
     wiping = false
     backgroundSuspended = false
   }
@@ -1971,7 +2007,14 @@ let proactiveBusy = false
 let lastProactiveAttempt = 0
 let backgroundSuspended = false
 let preparationWork = null
+let aheadWork
+function kickAhead() {
+  if (backgroundSuspended || aheadWork) return
+  // Provider errors can include private prompts. Keep this optional attempt silent.
+  aheadWork = prepareAhead(busyConversations).catch(() => {}).finally(() => { aheadWork = null })
+}
 function kickPreparation() {
+  kickAhead()
   if (backgroundSuspended || preparationWork) return
   preparationWork = (async () => {
     await discoverNeeds()
@@ -1986,6 +2029,9 @@ const proactiveTimer = setInterval(async () => {
   lastProactiveAttempt = Date.now()
   proactiveBusy = true
   try {
+    // Let a prepared result replace the ordinary nudge for the same project.
+    await aheadWork
+    if (backgroundSuspended) return
     const result = await proactiveTick({ busyConversations })
     if (!result.acted && result.skipped !== 'quiet_hours' && result.skipped !== 'disabled') log.debug(runtimeText('server.proactiveSkipped'), result.skipped)
   } catch (err) {
@@ -2046,6 +2092,7 @@ async function shutdown(signal) {
   clearInterval(tick)
   clearInterval(proactiveTimer)
   clearInterval(preparationTimer)
+  cancelAhead()
   cancelNotePreparations()
   cancelDiscovery(runtimeText('server.stopping')).catch(() => {})
   cancelCommitmentWork(runtimeText('server.stopping'))
