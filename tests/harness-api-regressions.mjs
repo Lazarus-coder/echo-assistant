@@ -442,6 +442,12 @@ try {
       ['opaque_origin', { origin: 'null' }],
     ]) {
       const exposed = await api('harness', { headers })
+      if (label === 'host') {
+        assert.equal(exposed.status, 403)
+        assert.equal((await api('bootstrap', { headers })).status, 403)
+        assert.equal((await api('chat', { method: 'POST', headers, body: {} })).status, 403)
+        continue
+      }
       assert.equal(exposed.status, 200)
       assert.equal(exposed.body.local, false)
       assert.equal(exposed.body.config.workspaceRoot, '')

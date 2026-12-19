@@ -85,6 +85,28 @@ try {
     await fs.rename(oldRoot, path.join(sandbox, 'archived profile'))
     assert.equal(check({}).status, 0)
   })
+  await test('startup preserves damaged profile files and never prints private JSON', async () => {
+    for (const [file, contents] of [
+      ['config.json', '{"broken":"PRIVATE_FIXTURE'],
+      ['data/auth.json', '{"password":{"salt":"PRIVATE_FIXTURE","hash":"bad"}}'],
+      ['data/state.json', '[{"PRIVATE_FIXTURE":1}]'],
+      ['data/conversations/main.json', '{"PRIVATE_FIXTURE":'],
+    ]) {
+      const fresh = await fs.mkdtemp(path.join(sandbox, 'damaged-'))
+      const target = path.join(fresh, file)
+      await fs.mkdir(path.dirname(target), { recursive: true })
+      await fs.writeFile(target, contents)
+      const run = spawnSync(process.execPath, ['server.mjs'], {
+        cwd: install, env: { PATH: process.env.PATH, ECHO_BIND: 'local', ECHO_PORT: '0',
+          ECHO_DATA_DIR: path.join(fresh, 'data'), ECHO_CONFIG: path.join(fresh, 'config.json') },
+        timeout: 5000, encoding: 'utf8',
+      })
+      assert.equal(run.status, 1, file)
+      assert.match(run.stdout + run.stderr, /Repair it or restore a backup/)
+      assert.doesNotMatch(run.stdout + run.stderr, /PRIVATE_FIXTURE/)
+      assert.equal(await fs.readFile(target, 'utf8'), contents)
+    }
+  })
   await test('a new profile uses the host locale or the explicit launch language to seed its first conversation', async () => {
     for (const [hostLocale, override, language, title] of [
       ['en_US.UTF-8', 'zh-CN', 'zh-CN', '主对话'],
@@ -268,6 +290,21 @@ try {
     method: 'PATCH', headers: { 'content-type': 'application/json', 'x-echo-request': 'echo' },
     body: JSON.stringify(body), signal: AbortSignal.timeout(5000),
   })
+  await test('only the host manages the profile and credentials, while language remains accessible', async () => {
+    const headers = { 'x-echo-request': 'echo', 'content-type': 'application/json', origin: 'https://other.invalid' }
+    const remote = (route, method, body) => fetch(base + '/api/' + route, { method, body: JSON.stringify(body), headers })
+    for (const route of ['onboarding/test', 'onboarding/complete', 'password', 'screen/capture', 'permissions/screen-test', 'memory/wipe']) {
+      assert.equal((await remote(route, 'POST', {})).status, 403, route)
+    }
+    for (const route of ['screen', 'auth', 'companion', 'settings']) assert.equal((await remote(route, 'PATCH', {})).status, 403, route)
+    const language = (await (await fetch(base + '/api/settings')).json()).config.language
+    assert.equal((await remote('settings', 'PATCH', { config: { language } })).status, 200)
+    assert.equal((await remote('settings', 'PATCH', { config: { language }, env: {} })).status, 403)
+    assert.equal((await patch('settings', { config: { requirePassword: true } })).status, 400)
+    assert.equal((await patch('auth', { required: 'false' })).status, 400)
+    assert.equal((await fetch(base + '/api/password', { method: 'POST', body: '{}' })).status, 403)
+  })
+
   await test('local opt-in turns two permitted traces into one private draft without a note or chat', async () => {
     const get = async route => (await fetch(base + '/api/' + route)).json()
     const url = base + '/api/ahead'
@@ -1186,7 +1223,7 @@ try {
     assert.deepEqual(await listNotes(), [note])
     const wipeAll = { confirm: 'WIPE', scope: 'all' }
     const lanWipe = await fetch(base + '/api/memory/wipe', { method: 'POST', headers: remote, body: JSON.stringify(wipeAll) })
-    assert.equal(lanWipe.status, 200)
+    assert.equal(lanWipe.status, 403)
     assert.deepEqual(await listNotes(), [note])
     assert.deepEqual((await reminders()).reminders, [{ id: note.id, remindIn }])
     assert.equal((await fs.stat(stateFile)).mode & 0o777, 0o600, 'other state writes keep the file private')
@@ -1362,7 +1399,21 @@ try {
       body: JSON.stringify({ password: 'replacement password' }),
     })
     assert.equal(repeat.status, 409, 'password changes use the existing password-management flow')
-    assert.equal((await post('login', { password: 'correct horse battery' })).status, 200)
+    const sessions = await Promise.all([post('login', { password: 'correct horse battery' }), post('login', { password: 'correct horse battery' })])
+    const cookies = sessions.map(r => r.headers.get('set-cookie').split(';')[0])
+    const check = cookie => fetch(base + '/api/bootstrap', { headers: { cookie } }).then(r => r.status)
+    for (const cookie of cookies) assert.equal(await check(cookie), 200)
+    const change = current => fetch(base + '/api/password', {
+      method: 'POST', headers: { ...noteHeaders, cookie: cookies[0] },
+      body: JSON.stringify({ current, next: 'new test password' }),
+    })
+    assert.equal((await change('not current')).status, 401)
+    assert.equal((await change('correct horse battery')).status, 200)
+    assert.equal(await check(cookies[0]), 200)
+    assert.equal(await check(cookies[1]), 401)
+    assert.equal(await check('echo_s=' + session), 401)
+    assert.equal((await post('login', { password: 'new test password' })).status, 200)
+    assert.equal((await fs.stat(path.join(dataDir, 'auth.json'))).mode & 0o777, 0o600)
   })
 } finally {
   if (app && app.exitCode === null && !app.signalCode) {

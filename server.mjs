@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process'
 import http from 'node:http'
 import crypto from 'node:crypto'
 import path from 'node:path'
+import { readProfile } from './lib/profile.mjs'
 import { bindAddress, describeListener } from './lib/listener.mjs'
 import { promises as fs } from 'node:fs'
 import { loadConfig, saveConfig, upstreamCreds, deepMerge, checkLegacyProfile, ATTENTION_STYLES, P, DATA, ROOT } from './lib/config.mjs'
@@ -120,43 +121,53 @@ function verifyPassword(password, { salt, hash }) {
   }
 }
 
-async function setPassword(password) {
-  const auth = await readJSON(P.auth, {})
-  auth.password = hashPassword(password)
-  auth.setAt = nowIso()
-  await writeJSON(P.auth, auth)
-  authState.passwordSet = true
-  return auth
+// Serialize the read and write together so a concurrent login cannot undo revocation.
+let authWrites = Promise.resolve()
+function mutateAuth(update) {
+  const work = authWrites.then(async () => {
+    const auth = await readProfile(P.auth, {})
+    if (update(auth) === false) return false
+    await writeJSON(P.auth, auth, { mode: 0o600 })
+    authState.passwordSet = Boolean(auth.password)
+    return true
+  })
+  authWrites = work.catch(() => {})
+  return work
 }
 
-async function authed(req) {
-  const auth = await readJSON(P.auth, {})
-  const localSecret = await ensureLocalToken()
-  const headers = req.headers
-  if (headers['x-echo-local'] === localSecret && isLoopback(req)) return { via: 'local' }
-  const cookie = parseCookies(headers.cookie ?? '')[COOKIE]
-  if (!cookie) return null
-  const digest = crypto.createHash('sha256').update(cookie).digest('hex')
-  const session = auth.sessions?.[digest]
-  if (!session) return null
-  if (Date.parse(session.expiresAt) < Date.now()) {
-    delete auth.sessions[digest]
-    await writeJSON(P.auth, auth)
-    return null
-  }
-  return { via: 'cookie', session }
+function setFirstPassword(password, res) {
+  return mutateAuth(auth => {
+    if (auth.password) throw Object.assign(new Error('password_exists'), { status: 409 })
+    auth.password = hashPassword(password)
+    auth.setAt = nowIso()
+    auth.sessions = {}
+    createSession(auth, res)
+  })
+}
+
+function sessionId(req) {
+  const cookie = parseCookies(req.headers.cookie ?? '')[COOKIE]
+  return cookie && crypto.createHash('sha256').update(cookie).digest('hex')
+}
+
+async function authed(req, auth) {
+  if (isLocalToolsRequest(req) && req.headers['x-echo-local'] && req.headers['x-echo-local'] === await ensureLocalToken()) return true
+  const id = sessionId(req)
+  return id && Date.parse(auth.sessions?.[id]?.expiresAt) > Date.now()
 }
 
 async function ensureLocalToken() {
   const file = path.join(DATA, 'local.token')
   try {
-    return (await fs.readFile(file, 'utf8')).trim()
-  } catch {
-    const secret = crypto.randomBytes(24).toString('hex')
-    await fs.mkdir(DATA, { recursive: true })
-    await fs.writeFile(file, secret, { mode: 0o600 })
-    return secret
+    const token = (await fs.readFile(file, 'utf8')).trim()
+    if (token) return token
+  } catch (err) {
+    if (err.code !== 'ENOENT') throw err
   }
+  const secret = crypto.randomBytes(24).toString('hex')
+  await fs.mkdir(DATA, { recursive: true, mode: 0o700 })
+  await fs.writeFile(file, secret, { mode: 0o600 })
+  return secret
 }
 
 function isLoopback(req) {
@@ -164,12 +175,12 @@ function isLoopback(req) {
   return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1'
 }
 
-function isLocalToolsRequest(req) {
+function isLocalToolsRequest(req, checkOrigin = true) {
   if (!isLoopback(req)) return false
   try {
     const target = new URL(`http://${req.headers.host}`)
     if (!['localhost', '127.0.0.1', '[::1]'].includes(target.hostname)) return false
-    return !req.headers.origin || new URL(req.headers.origin).origin === target.origin
+    return !checkOrigin || !req.headers.origin || new URL(req.headers.origin).origin === target.origin
   } catch {
     return false
   }
@@ -193,13 +204,11 @@ function parseCookies(str) {
   return out
 }
 
-async function createSession(res) {
+function createSession(auth, res) {
   const secret = crypto.randomBytes(24).toString('hex')
-  const auth = await readJSON(P.auth, {})
-  auth.sessions = auth.sessions ?? {}
-  for (const [k, v] of Object.entries(auth.sessions)) if (Date.parse(v.expiresAt) < Date.now()) delete auth.sessions[k]
+  auth.sessions ??= {}
+  for (const [k, v] of Object.entries(auth.sessions)) if (!(Date.parse(v?.expiresAt) > Date.now())) delete auth.sessions[k]
   auth.sessions[crypto.createHash('sha256').update(secret).digest('hex')] = { createdAt: nowIso(), expiresAt: new Date(Date.now() + 90 * 864e5).toISOString() }
-  await writeJSON(P.auth, auth)
   res.setHeader('set-cookie', `${COOKIE}=${secret}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${90 * 86400}`)
 }
 
@@ -217,6 +226,8 @@ function rateLimited(ip) {
 /* -------------------------------- helpers ---------------------------------- */
 
 const apiErrorMessages = {
+  'lan_requires_password': ['请先切换为仅本机访问并重启 Echo，再关闭口令验证。', 'Switch to local access and restart Echo before turning off password protection.'],
+  'invalid_setting': ['请检查设置内容。', 'Check your settings and try again.'],
   'invalid_language': ['请选择英语或简体中文', 'Choose English or Simplified Chinese.'],
   'unknown_run_route': ['运行记录地址无效', 'Unknown run route'],
   'not found': ['未找到这项内容', 'Item not found'],
@@ -718,34 +729,37 @@ function checkResetGeneration(started) {
   if (wiping || started !== resetGeneration) throw Object.assign(new Error('privacy_reset_running'), { status: 409 })
 }
 
+const hostChanges = new Set([
+  'password', 'auth', 'onboarding/test', 'onboarding/complete', 'screen', 'screen/capture', 'screen/digest',
+  'companion', 'companion/frame', 'companion/pause', 'permissions/screen-test', 'storage/prune', 'memory/wipe', 'mcp/reload',
+])
+
 async function api(req, res, url) {
   const startedGeneration = resetGeneration
   const seg = url.pathname.split('/').filter(Boolean) // ['api', ...]
   const method = req.method
   cfg = await loadConfig()
-  const authRequired = cfg.requirePassword === true
-  const needsAuth = authRequired && !(method === 'GET' && seg[1] === 'health')
-  let who = null
-  if (needsAuth) {
-    const auth = await readJSON(P.auth, {})
-    if (!auth.password) {
-      if (method === 'POST' && seg[1] === 'password') return setupPassword(req, res)
-      return send(res, 401, { error: 'no_password', message: runtimeText('server.setPasswordFirst') })
-    }
-    who = await authed(req)
-    if (!who) {
-      if (method === 'POST' && seg[1] === 'login') return doLogin(req, res)
-      return send(res, 401, { error: 'unauthorized', message: runtimeText('server.signInRequired') })
-    }
-    if (method !== 'GET' && req.headers['x-echo-request'] !== 'echo') {
-      return send(res, 403, { error: 'csrf', message: runtimeText('server.missingCsrfHeader') })
-    }
-  } else if (method !== 'GET' && seg[1] !== 'login' && seg[1] !== 'password' && seg[1] !== 'logout' && req.headers['x-echo-request'] !== 'echo') {
-    // 免登录也保留这一层：跨站网页无法伪造自定义头，也就打不到你的额度
+  const p = seg.slice(1).join('/')
+  const lan = server.address()?.address === '0.0.0.0'
+  const local = isLocalToolsRequest(req)
+  const health = method === 'GET' && p === 'health'
+  if (!health && !lan && !isLocalToolsRequest(req, false)) return send(res, 403, { error: 'local_tools_only' })
+  if (method !== 'GET' && req.headers['x-echo-request'] !== 'echo' && !(p === 'login' && !req.headers.origin)) {
     return send(res, 403, { error: 'csrf', message: runtimeText('server.missingCsrfHeader') })
   }
-
-  const p = seg.slice(1).join('/')
+  if (method !== 'GET' && !local && hostChanges.has(p)) return send(res, 403, { error: 'local_tools_only' })
+  // Changing config on disk must never leave a running LAN listener open.
+  if (!health && (cfg.requirePassword === true || lan)) {
+    const auth = await readProfile(P.auth, {})
+    if (!auth.password) {
+      if (method === 'POST' && p === 'password') return setupPassword(req, res)
+      return send(res, 401, { error: 'no_password', message: runtimeText('server.setPasswordFirst') })
+    }
+    if (!await authed(req, auth)) {
+      if (method === 'POST' && p === 'login') return doLogin(req, res)
+      return send(res, 401, { error: 'unauthorized', message: runtimeText('server.signInRequired') })
+    }
+  }
 
   if (method === 'GET' && p === 'health') {
     const { address, port } = server.address()
@@ -755,17 +769,17 @@ async function api(req, res, url) {
 
   if (method === 'POST' && p === 'login') return doLogin(req, res)
   if (method === 'POST' && p === 'logout') {
-    const auth = await readJSON(P.auth, {})
-    const cookie = parseCookies(req.headers.cookie ?? '')[COOKIE]
-    if (cookie) delete auth.sessions?.[crypto.createHash('sha256').update(cookie).digest('hex')]
-    await writeJSON(P.auth, auth)
+    const id = sessionId(req)
+    if (id) await mutateAuth(auth => { delete auth.sessions?.[id] })
     res.setHeader('set-cookie', `${COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0`)
     return send(res, 200, { ok: true })
   }
-  if (method === 'POST' && p === 'password') return changePassword(req, res, who)
+  if (method === 'POST' && p === 'password') return changePassword(req, res, lan)
   if (method === 'PATCH' && p === 'auth') {
     const body = await readBody(req)
-    cfg = await saveConfig({ requirePassword: Boolean(body.required) })
+    if (typeof body.required !== 'boolean') return send(res, 400, { error: 'invalid_setting' })
+    if (lan && !body.required) return send(res, 409, { error: 'lan_requires_password' })
+    cfg = await saveConfig({ requirePassword: body.required })
     log.warn(runtimeText('server.accessControl', cfg.requirePassword ? runtimeText('server.passwordEnabled') : runtimeText('server.passwordDisabled')))
     return send(res, 200, { required: cfg.requirePassword, passwordSet: authState.passwordSet })
   }
@@ -840,6 +854,12 @@ async function api(req, res, url) {
   if (method === 'PATCH' && p === 'settings') {
     const body = await readBody(req)
     let patch = body.config ?? {}
+    if (!local && !(Object.keys(body).length === 1 && Object.keys(patch).length === 1 && Object.hasOwn(patch, 'language'))) {
+      return send(res, 403, { error: 'local_tools_only' })
+    }
+    if (typeof patch !== 'object' || Array.isArray(patch) || Object.hasOwn(patch, 'requirePassword')) {
+      return send(res, 400, { error: 'invalid_setting' })
+    }
     if (patch && typeof patch === 'object' && 'language' in patch && !APP_LANGUAGES.includes(patch.language)) {
       return send(res, 400, { error: 'invalid_language' })
     }
@@ -1059,9 +1079,9 @@ async function api(req, res, url) {
     if (backgroundSuspended) return send(res, 409, { error: 'privacy_reset_running' })
     if (method === 'GET' && p === 'ahead') {
       const state = await readState()
-      const settings = aheadSettings(cfg, state)
-      if (url.searchParams.get('settings') === '1') return send(res, 200, settings)
+      if (url.searchParams.get('settings') === '1') return send(res, 200, aheadSettings(cfg, state))
       const item = await readAheadItem(state)
+      const settings = aheadSettings(cfg, state.ahead?.item && !item ? await readState() : state)
       checkResetGeneration(startedGeneration)
       return send(res, 200, { ...settings, item })
     }
@@ -1284,10 +1304,7 @@ async function api(req, res, url) {
     const written = await writeEnvValues(providerSettings(patch, envValues))
     cfg = await saveConfig(patch)
     cancelAhead()
-    if (password) {
-      await setPassword(password)
-      await createSession(res)
-    }
+    if (password) await setFirstPassword(password, res)
     if (body.restartMcp) await connectMcp()
     log.info(runtimeText('server.setupComplete', cfg.upstream.baseUrl || runtimeText('server.fromEnvironment'), cfg.upstream.models.length, cfg.memory.profile, (cfg.search.order ?? []).join('→'), written.length ? runtimeText('server.savedKeys', written.join(',')) : ''))
     return send(res, 200, { ok: true, envKeys: written, onboarding: onboardingState(), config: publicConfig(cfg, req) })
@@ -1675,7 +1692,7 @@ async function diagnostics() {
   return {
     version: VERSION,
     uptimeSeconds: Math.round((Date.now() - bootedAt) / 1000),
-    auth: { passwordSet: Boolean((await readJSON(P.auth, {})).password) },
+    auth: { passwordSet: Boolean((await readProfile(P.auth, {})).password) },
     upstream: { hasKey: Boolean(apiKey), configured, baseUrl, model: cfg.upstream.defaultModel },
     features: {
       search: cfg.search.enabled,
@@ -1745,17 +1762,11 @@ function publicConfig(c, req) {
   }
 }
 
-function setupAllowed(req) {
-  return isLoopback(req) || Boolean(process.env.ECHO_ALLOW_REMOTE_SETUP)
-}
-
 async function setupPassword(req, res) {
-  if (!setupAllowed(req)) return send(res, 403, { error: 'setup_from_loopback_only', message: runtimeText('server.firstPasswordLocal') })
   const body = await readBody(req)
-  const password = String(body.password ?? '')
-  if (password.length < 6) return send(res, 400, { error: 'weak', message: runtimeText('server.passwordTooShort') })
-  await setPassword(password)
-  await createSession(res)
+  const password = body.password
+  if (typeof password !== 'string' || password.length < 6) return send(res, 400, { error: 'weak', message: runtimeText('server.passwordTooShort') })
+  await setFirstPassword(password, res)
   log.info(runtimeText('server.passwordSet'))
   return send(res, 200, { ok: true })
 }
@@ -1764,8 +1775,10 @@ async function doLogin(req, res) {
   const ip = req.socket?.remoteAddress ?? '?'
   if (rateLimited(ip)) return send(res, 429, { error: 'too_many_attempts', message: runtimeText('server.loginBackoff') })
   const body = await readBody(req)
-  const auth = await readJSON(P.auth, {})
-  const ok = auth.password ? verifyPassword(String(body.password ?? ''), auth.password) : false
+  const ok = await mutateAuth(auth => {
+    if (!auth.password || !verifyPassword(String(body.password ?? ''), auth.password)) return false
+    createSession(auth, res)
+  })
   if (!ok) {
     const rec = loginAttempts.get(ip) ?? { first: Date.now(), count: 0 }
     rec.count++
@@ -1774,25 +1787,21 @@ async function doLogin(req, res) {
     return send(res, 401, { error: 'bad_password', message: runtimeText('server.badPassword') })
   }
   loginAttempts.delete(ip)
-  await createSession(res)
   return send(res, 200, { ok: true })
 }
 
-async function changePassword(req, res, who) {
-  if (who?.via !== 'local' && !isLoopback(req)) return send(res, 403, { error: 'loopback_only' })
+async function changePassword(req, res, lan) {
   const body = await readBody(req)
-  const auth = await readJSON(P.auth, {})
-  // 关掉验证的本机自用模式：改口令不必再报旧口令
-  const needCurrent = cfg.requirePassword === true && auth.password
-  if (needCurrent && !verifyPassword(String(body.current ?? ''), auth.password)) return send(res, 401, { error: 'bad_current' })
-  const next = String(body.next ?? body.password ?? '')
-  if (next.length < 6) return send(res, 400, { error: 'weak' })
-  await setPassword(next)
-  // 改口令意味着旧口令可能泄露：作废全部旧会话，只保留当前这一个
-  const fresh = await readJSON(P.auth, {})
-  const keep = crypto.createHash('sha256').update(parseCookies(req.headers.cookie ?? '')[COOKIE] ?? '').digest('hex')
-  fresh.sessions = fresh.sessions?.[keep] ? { [keep]: fresh.sessions[keep] } : {}
-  await writeJSON(P.auth, fresh)
+  const next = body.next ?? body.password
+  if (typeof next !== 'string' || next.length < 6) return send(res, 400, { error: 'weak', message: runtimeText('server.passwordTooShort') })
+  const keep = sessionId(req)
+  const changed = await mutateAuth(auth => {
+    if ((cfg.requirePassword || lan) && auth.password && !verifyPassword(body.current, auth.password)) return false
+    auth.password = hashPassword(next)
+    auth.setAt = nowIso()
+    auth.sessions = auth.sessions?.[keep] ? { [keep]: auth.sessions[keep] } : {}
+  })
+  if (!changed) return send(res, 401, { error: 'bad_current', message: runtimeText('server.badPassword') })
   return send(res, 200, { ok: true })
 }
 
@@ -2050,6 +2059,9 @@ async function boot() {
     const systemLanguage = normalizeLanguage(process.env.ECHO_LANGUAGE, hostLanguage)
     cfg = await saveConfig({ language: systemLanguage })
   }
+  const auth = await readProfile(P.auth, {})
+  await readState()
+  await fs.mkdir(DATA, { recursive: true, mode: 0o700 })
   await fs.mkdir(path.join(P.convDir), { recursive: true })
   await fs.mkdir(P.logs, { recursive: true })
   await ensureStorageDirs()
@@ -2067,7 +2079,6 @@ async function boot() {
 
   const port = Number(process.env.ECHO_PORT ?? cfg.port)
   const mode = process.env.ECHO_BIND ?? cfg.bind
-  const auth = await readJSON(P.auth, {})
   authState.passwordSet = Boolean(auth.password)
   const bind = bindAddress(mode, cfg.requirePassword, authState.passwordSet)
   if (mode === 'all' && bind === '127.0.0.1') log.warn(runtimeText('server.localPasswordFallback'))

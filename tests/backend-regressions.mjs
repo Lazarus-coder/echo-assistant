@@ -25,7 +25,8 @@ await test('new profiles stay local and only an effective LAN listener advertise
   assert.equal(bindAddress('local', false, false), '127.0.0.1')
   assert.equal(bindAddress('all', true, false), '127.0.0.1')
   assert.equal(bindAddress('all', true, true), '0.0.0.0')
-  assert.equal(bindAddress('all', false, false), '0.0.0.0')
+  assert.equal(bindAddress('all', false, false), '127.0.0.1')
+  assert.equal(bindAddress('all', false, true), '127.0.0.1')
   const port = 19444
   const rows = (address) => [{ address, internal: false, family: 'IPv4' }]
   const fixture = () => ({ en1: rows('192.0.2.3'), bridge0: rows('169.254.10.1'), en0: rows('192.0.2.2') })
