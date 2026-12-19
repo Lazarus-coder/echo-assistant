@@ -1,6 +1,6 @@
 {
-  "privateChatOnYourOwnComputer": "Private chat on your own computer",
-  "echoLocalChat": "Echo · Local chat",
+  "agentDescription": "A personal agent on your Mac that follows up on goals and brings back notes when you return to an app.",
+  "agentTitle": "Echo · Personal agent",
   "enterYourPassword": "Enter your password",
   "password": "Password",
   "signIn": "Sign in",

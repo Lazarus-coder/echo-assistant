@@ -121,7 +121,7 @@ final class ReturnNotes: NSPanel {
 
     @objc func suspend(_ notification: Notification) { dismiss() }
 
-    @objc func activationChanged(_ notification: Notification? = nil) {
+    @objc private func activationChanged(_ notification: Notification) {
         let app = frontmost()?.lowercased()
         guard app != current else { return }
         current = app

@@ -1,6 +1,6 @@
 {
-  "privateChatOnYourOwnComputer": "跑在自己机器上的私人对话窗口",
-  "echoLocalChat": "Echo · 本地对话",
+  "agentDescription": "运行在 Mac 上的个人助理，帮你跟进目标，在你回到应用时提醒你留意之前记下的事。",
+  "agentTitle": "Echo · 个人助理",
   "enterYourPassword": "输入访问口令",
   "password": "访问口令",
   "signIn": "进入",

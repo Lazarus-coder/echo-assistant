@@ -128,9 +128,13 @@ test('web locales cover the same authored messages and leave chat content intact
   const [english, chinese] = await Promise.all([load('en'), load('zh-CN')])
   assert.deepEqual(Object.keys(english).sort(), Object.keys(chinese).sort())
   const template = await readFile(new URL('../public/index.html', import.meta.url), 'utf8')
+  const manifest = await readFile(new URL('../public/manifest.webmanifest', import.meta.url), 'utf8')
   const userText = 'New chat 新对话 {{html:send}}'
-  for (const [language, title] of [['en', 'Local chat'], ['zh-CN', '本地对话']]) {
+  for (const [language, title] of [['en', 'Personal agent'], ['zh-CN', '个人助理']]) {
     const page = localizeWebAsset('index.html', template, language)
+    const app = JSON.parse(localizeWebAsset('manifest.webmanifest', manifest, language))
+    assert.equal(app.name, 'Echo · ' + title)
+    assert.ok(page.includes('name="description" content="' + app.description + '"'))
     assert.ok(page.includes('<html lang="' + language + '">'))
     assert.ok(page.includes('<title>Echo · ' + title + '</title>'))
     assert.doesNotMatch(page, /\{\{(?:html|msg):/)

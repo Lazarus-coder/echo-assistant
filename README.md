@@ -4,8 +4,8 @@
 
 ### Keep the thread. Move things forward.
 
-A personal AI assistant and coding harness for your Mac.<br />
-Plan a change, edit a project, run its checks, and keep track of the work in chat.
+A personal agent that runs on your Mac.<br />
+Give Echo a goal and it can prepare a draft, follow up on changes, or help you edit a project.
 
 **macOS · Bring your own model · Alpha**
 

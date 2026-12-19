@@ -25,7 +25,7 @@ A profile that names a custom key variable uses that variable exclusively. The w
 
 Press **⌥⌘E** or choose **Quick Note** in the menu bar. If another app owns the shortcut, use the menu. **⌘Return** saves to the running Echo service on this Mac. **Escape** hides the window and keeps unsaved text until EchoBar quits. Echo registers only this shortcut. It does not monitor other keystrokes or read the clipboard in the background.
 
-Open **+ → Notes on this Mac** to save, review or delete notes. A profile holds 100 notes of up to 4,000 UTF-16 units each. The notes API and backups containing notes require a local connection on the host Mac. Notes are plain text in the owner-only profile state file. Saving a note makes no model call. Memory and background research do not read this list. **Add to draft** copies the text into the browser’s normal chat draft. Sending or refining that draft shares it with your selected model. Deleting a note leaves independent copies in drafts, chats and backups. A full reset on the host clears notes. A memory-only reset keeps them.
+Choose **Notes on this Mac** from the menu bar or the **+** menu in Echo to save, review or delete notes. A profile holds 100 notes of up to 4,000 UTF-16 units each. The notes API and backups containing notes require a local connection on the host Mac. Notes are plain text in the owner-only profile state file. Saving a note makes no model call. Memory and background research do not read this list. **Add to draft** copies the text into the browser’s normal chat draft. Sending or refining that draft shares it with your selected model. Deleting a note leaves independent copies in drafts, chats and backups. A full reset on the host clears notes. A memory-only reset keeps them.
 
 **Remind me in…** (⌘R) lets you pick a running Mac app before saving. Regular notes have no reminder. With EchoBar and the local service running, switch to the chosen app and stay for about a second and a half. If you are already there, leave and return. Echo shows a small banner without taking keyboard focus. The note stays hidden until you choose **Show note**. Switching apps or waiting two minutes hides the text.
 
@@ -47,7 +47,7 @@ What actually happens when it is on:
 
 How to grant it:
 
-1. Click the Echo icon in the menu bar → choose **Grant Screen Recording permission for screen awareness**. If permission is still missing, Echo opens System Settings.
+1. In the Echo menu, choose **Grant Screen Recording permission for screen awareness**. In source builds, look under **Activity and service** when both screen awareness and companion mode are off.
 2. In **System Settings → Privacy & Security → Screen Recording**, enable `EchoBar`.
 3. If macOS asks you to restart, run `./bin/echo down && ./bin/echo up` to relaunch the service and menu-bar app.
 4. Open **Settings → Setup and permissions → Test Screen Recording permission** to verify access.
@@ -69,7 +69,7 @@ Two practices reduce unnecessary app-identity changes:
 1. **For everyday use, install from the DMG** — the installer places `Echo.app` at `~/Library/Application Support/Echo/Echo.app` with a fixed bundle id, `com.echoassistant.menubar`. This does not guarantee that macOS will preserve permission indefinitely.
 2. **When developing from source, permission may need to be renewed after a rebuild.** `./install.sh` detects an already-installed app and *skips* rebuilding the binary on purpose.
 
-Echo never *initiates* a permission dialog on its own: without the grant it simply skips captures, notes it in the log, and shows one ⚠️ item in the menu-bar menu. Nothing pops up until you click it (or run the screen test in *Settings → Setup and permissions*).
+When an enabled feature needs Screen Recording permission, Echo skips captures and shows the permission action in the main menu. A permission dialog appears only when you choose that action or run the screen test in **Settings → Setup and permissions**.
 
 ## 3. Notifications — optional
 

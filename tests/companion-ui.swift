@@ -86,11 +86,28 @@ struct CompanionUITest {
         _ = NSApplication.shared
         controller.applyProfileLanguage(["ok": true, "language": "zh-CN"])
         precondition(humanAge(nil) == "从未")
+        let offline = controller.statusMenu(hasScreenPermission: false)
+        precondition(offline.item(withTitle: "打开 Echo") != nil && offline.item(withTitle: "重启 Echo 服务") != nil)
         precondition(menuText("Recent: %@", "%@ opaque") == "最近：%@ opaque")
         controller.applyProfileLanguage(nil)
         precondition(menuLanguage == "zh-CN", "Keep the last profile language when offline")
         controller.applyProfileLanguage(["ok": true, "language": "en"])
         precondition(humanAge(nil) == "Never")
+        precondition(notesURL.host == "127.0.0.1" && notesURL.port == 1 && notesURL.query == "notes=1")
+        controller.summary = Summary(["ok": true, "lastPreview": "private preview", "reminderRevision": 42])
+        precondition(controller.summary.reminderRevision == 42)
+        let menu = controller.statusMenu(hasScreenPermission: false)
+        menu.update()
+        precondition(menu.items.prefix(3).map { $0.title } == ["Open Echo", "Quick Note", "Notes on this Mac"])
+        precondition(menu.item(withTitle: "Notes on this Mac")?.action == #selector(Controller.openNotes))
+        precondition(!menu.items.contains { $0.title.contains("private preview") || $0.title.contains("Grant Screen Recording") })
+        let details = menu.item(withTitle: "Activity and service")!
+        precondition(details.isEnabled && details.submenu?.item(withTitle: "Recent: private preview") != nil)
+        controller.summary.companionOn = true
+        let enabled = controller.statusMenu(hasScreenPermission: false)
+        precondition(enabled.item(withTitle: "Pause companion for 30 minutes") != nil)
+        precondition(enabled.items.contains { $0.title.contains("Grant Screen Recording") })
+        controller.summary = Summary(nil)
         precondition(menuText("Recent: %@", "原文 100%") == "Recent: 原文 100%")
         precondition(URLProtocol.registerClass(NoteFixture.self))
         let generation = controller.captureGeneration

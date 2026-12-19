@@ -1,8 +1,8 @@
 {
-  "name": "{{msg:echoLocalChat}}",
+  "name": "{{msg:agentTitle}}",
   "lang": "{{msg:locale}}",
   "short_name": "Echo",
-  "description": "{{msg:privateChatOnYourOwnComputer}}",
+  "description": "{{msg:agentDescription}}",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

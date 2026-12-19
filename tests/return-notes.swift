@@ -63,7 +63,10 @@ struct ReturnNotesTest {
             while !condition() && Date() < deadline { run(0.01) }
             precondition(condition(), "Timed out", line: line)
         }
-        func change(_ bundle: String) { current = bundle; panel.activationChanged() }
+        func change(_ bundle: String) {
+            current = bundle
+            NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        }
         func comeBack() { change("org.example.Other"); change("org.example.safari") }
         panel.refresh()
         wait { Notes.indexes == 1 }

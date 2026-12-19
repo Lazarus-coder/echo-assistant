@@ -12,6 +12,7 @@ let profileData = URL(fileURLWithPath: env["ECHO_DATA_DIR"].flatMap { $0.isEmpty
                       isDirectory: true).standardizedFileURL
 let port = env["ECHO_PORT"] ?? "8787"
 let base = URL(string: "http://127.0.0.1:\(port)")!
+let notesURL = base.appending(queryItems: [URLQueryItem(name: "notes", value: "1")])
 let serviceLabel = env["ECHO_SERVICE"] ?? "com.echo.chat"
 
 func localToken() -> String {
@@ -387,7 +388,7 @@ final class QuickNotePanel: NSPanel, NSTextViewDelegate {
 
     @objc private func openNotes() {
         orderOut(nil)
-        NSWorkspace.shared.open(base.appending(queryItems: [URLQueryItem(name: "notes", value: "1")]))
+        NSWorkspace.shared.open(notesURL)
     }
 
     @objc func saveNote() {
@@ -616,7 +617,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.image = glyph(unread: 0)
-        item.button?.toolTip = menuText("Echo · Local chat")
+        item.button?.toolTip = menuText("Echo · Personal agent")
         registerNoteShortcut()
         rebuildMenu()
         refresh()
@@ -714,83 +715,68 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     func rebuildMenu() {
+        item.menu = statusMenu(hasScreenPermission: screenPermission())
+    }
+
+    func statusMenu(hasScreenPermission: Bool) -> NSMenu {
         let s = summary
         let menu = NSMenu()
-        let header = NSMenuItem(title: s.ok ? menuText("Echo · Running") : menuText("Echo · Offline"), action: nil, keyEquivalent: "")
-        header.isEnabled = false
-        menu.addItem(header)
+        let activity = NSMenu()
+        func detail(_ text: String) {
+            activity.addItem(withTitle: text, action: nil, keyEquivalent: "").isEnabled = false
+        }
+        if !s.ok || s.busy > 0 {
+            menu.addItem(withTitle: menuText(s.ok ? "Generating a reply…" : "Echo · Offline"),
+                         action: nil, keyEquivalent: "").isEnabled = false
+        }
+        menu.addItem(mk(menuText("Open Echo"), #selector(openEcho), key: "o"))
         let note = mk(menuText("Quick Note"), #selector(quickNote), key: noteHotKey == nil ? "" : "e")
         note.keyEquivalentModifierMask = [.command, .option]
         menu.addItem(note)
-
         if s.ok {
-            let info = NSMenuItem(
-                title: menuText("Unread %@ · Check-ins today %@ · Follow-ups %@ · Memories %@", s.unread, s.proactiveToday, s.loops, s.memoryCount),
-                action: nil, keyEquivalent: "")
-            info.isEnabled = false
-            menu.addItem(info)
-            let dream = NSMenuItem(title: menuText("Last Dream: %@", humanAge(s.dreamLastAt)), action: nil, keyEquivalent: "")
-            dream.isEnabled = false
-            menu.addItem(dream)
-            if s.busy > 0 {
-                let b = NSMenuItem(title: menuText("Generating a reply…"), action: nil, keyEquivalent: "")
-                b.isEnabled = false
-                menu.addItem(b)
+            menu.addItem(mk(menuText("Notes on this Mac"), #selector(openNotes)))
+            menu.addItem(.separator())
+            menu.addItem(mk(menuText("Check for a timely suggestion"), #selector(sayNow)))
+            menu.addItem(mk(menuText(s.proactiveOn ? "Pause proactive assistance" : "Resume proactive assistance"), #selector(toggleProactive)))
+            menu.addItem(.separator())
+            if !hasScreenPermission {
+                let grant = mk(menuText("Grant Screen Recording permission for screen awareness…"), #selector(grantPermission))
+                (s.screenOn || s.companionOn ? menu : activity).addItem(grant)
             }
-            if !s.lastPreview.isEmpty {
-                let p = NSMenuItem(title: menuText("Recent: %@", String(s.lastPreview.prefix(38))), action: nil, keyEquivalent: "")
-                p.isEnabled = false
-                menu.addItem(p)
+            menu.addItem(mk(s.screenOn ? menuText("Screen awareness: on (local OCR every %@ min)", s.screenInterval) : menuText("Screen awareness: off"), #selector(toggleScreen)))
+            if s.screenOn { menu.addItem(mk(menuText("Read the screen now"), #selector(lookNow))) }
+            menu.addItem(mk(s.companionOn ? menuText("Companion: on (checks every %@ sec)", s.companionInterval) : menuText("Companion: off"), #selector(toggleCompanion)))
+            if s.companionOn {
+                menu.addItem(mk(menuText(s.companionPaused ? "Resume companion" : "Pause companion for 30 minutes"), #selector(pauseCompanion)))
             }
-        }
-        menu.addItem(.separator())
-        if !screenPermission() {
-            menu.addItem(mk(menuText("Grant Screen Recording permission for screen awareness…"), #selector(grantPermission)))
-        }
-        menu.addItem(mk(summary.screenOn ? menuText("Screen awareness: on (local OCR every %@ min)", summary.screenInterval) : menuText("Screen awareness: off"), #selector(toggleScreen)))
-        if let act = summary.screenActivity, !act.isEmpty {
-            let line = NSMenuItem(title: menuText("Now: %@ · %@", summary.screenApp ?? "", act), action: nil, keyEquivalent: "")
-            line.isEnabled = false
-            menu.addItem(line)
-        }
-        if s.screenOn { menu.addItem(mk(menuText("Read the screen now"), #selector(lookNow))) }
-        menu.addItem(.separator())
-        menu.addItem(mk(summary.companionOn ? menuText("Companion: on (checks every %@ sec)", summary.companionInterval) : menuText("Companion: off"), #selector(toggleCompanion)))
-        if summary.companionOn {
-            menu.addItem(mk(summary.companionPaused ? menuText("Resume companion") : menuText("Pause companion for 30 minutes"), #selector(pauseCompanion)))
-            if summary.companionPending > 0 {
-                let p = NSMenuItem(title: menuText("Pending bubbles: %@", summary.companionPending), action: nil, keyEquivalent: "")
-                p.isEnabled = false
-                menu.addItem(p)
+            menu.addItem(.separator())
+            menu.addItem(withTitle: menuText("Activity and service"), action: nil, keyEquivalent: "").submenu = activity
+            detail(menuText("Unread %@ · Check-ins today %@ · Follow-ups %@ · Memories %@", s.unread, s.proactiveToday, s.loops, s.memoryCount))
+            if !s.lastPreview.isEmpty { detail(menuText("Recent: %@", String(s.lastPreview.prefix(38)))) }
+            if s.screenOn, let act = s.screenActivity, !act.isEmpty { detail(menuText("Now: %@ · %@", s.screenApp ?? "", act)) }
+            if s.companionOn && s.companionPending > 0 { detail(menuText("Pending bubbles: %@", s.companionPending)) }
+            if s.fading > 0 { detail(menuText("Memories nearing expiry: %@", s.fading)) }
+            detail(menuText("Last Dream: %@", humanAge(s.dreamLastAt)))
+            activity.addItem(.separator())
+            activity.addItem(mk(menuText("Run Dream memory review"), #selector(dreamNow)))
+            if !s.lanURL.isEmpty {
+                let copy = mk(menuText("Copy mobile URL (%@)", s.lanURL), #selector(copyLAN))
+                copy.representedObject = s.lanURL
+                activity.addItem(copy)
             }
+        } else {
+            menu.addItem(.separator())
         }
-        if summary.fading > 0 {
-            let f = NSMenuItem(title: menuText("Memories nearing expiry: %@", summary.fading), action: nil, keyEquivalent: "")
-            f.isEnabled = false
-            menu.addItem(f)
-        }
-        menu.addItem(.separator())
-
-        menu.addItem(mk(menuText("Open chat"), #selector(openChat), key: "o"))
-        menu.addItem(mk(menuText("Check for a timely suggestion"), #selector(sayNow)))
-        menu.addItem(mk(menuText("Run Dream memory review"), #selector(dreamNow)))
-        menu.addItem(mk(s.proactiveOn ? menuText("Pause proactive assistance") : menuText("Resume proactive assistance"), #selector(toggleProactive)))
-        menu.addItem(.separator())
-
-        if !summary.lanURL.isEmpty {
-            let copy = mk(menuText("Copy mobile URL (%@)", summary.lanURL), #selector(copyLAN))
-            copy.representedObject = summary.lanURL
-            menu.addItem(copy)
-        }
-        menu.addItem(mk(menuText("Open logs folder"), #selector(openLogs)))
-        menu.addItem(mk(menuText("Restart Echo service"), #selector(restartService), key: "r"))
+        let service = s.ok ? activity : menu
+        service.addItem(mk(menuText("Open logs folder"), #selector(openLogs)))
+        service.addItem(mk(menuText("Restart Echo service"), #selector(restartService), key: "r"))
         menu.addItem(.separator())
         menu.addItem(mk(menuText("Quit menu bar icon (keep service running)"), #selector(quit), key: "q"))
-
-        item.menu = menu
+        return menu
     }
 
-    @objc func openChat() { NSWorkspace.shared.open(base) }
+    @objc func openEcho() { NSWorkspace.shared.open(base) }
+    @objc func openNotes() { NSWorkspace.shared.open(notesURL) }
 
     @objc func grantPermission() {
         let ok = requestScreenPermission()
@@ -911,12 +897,12 @@ private let menuChinese = [
     "%@ min ago": "%@ 分钟前",
     "%@ hr ago": "%@ 小时前",
     "%@ d ago": "%@ 天前",
-    "Echo · Local chat": "Echo · 本地对话",
+    "Echo · Personal agent": "Echo · 个人助理",
     "Echo is running · %@ unread · %@ check-ins today": "Echo 运行中 · 未读 %@ · 今日主动 %@",
     "Echo is offline. Open the menu to restart the service.": "Echo 未运行（点菜单里的重启服务）",
     "[menubar] Unread messages: %@": "[menubar] 未读消息：%@",
     "Companion": "伴随",
-    "Echo · Running": "Echo · 运行中",
+    "Activity and service": "动态与服务",
     "Echo · Offline": "Echo · 未运行",
     "Quick Note": "随手记",
     "Notes on this Mac": "本机随手记",
@@ -947,7 +933,7 @@ private let menuChinese = [
     "Pause companion for 30 minutes": "暂停伴随 30 分钟",
     "Pending bubbles: %@": "有 %@ 个气泡在等你",
     "Memories nearing expiry: %@": "记忆：%@ 条接近淡出阈值",
-    "Open chat": "打开对话窗口",
+    "Open Echo": "打开 Echo",
     "Check for a timely suggestion": "让它主动说一句",
     "Run Dream memory review": "立即 Dream 提炼",
     "Pause proactive assistance": "暂停主动服务",
