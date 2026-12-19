@@ -149,6 +149,10 @@ chmod +x "$STAGE/Install Echo.command" "$STAGE/Uninstall Echo.command" "$STAGE/b
 # 4) DMG + ZIP
 info "$(msg create_dmg)"
 hdiutil create -volname "Echo $VER" -srcfolder "$STAGE" -ov -format UDZO -quiet "$WORK/$NAME.dmg"
+if [ -n "${ECHO_SIGN_IDENTITY:-}" ]; then
+  codesign --force --sign "$ECHO_SIGN_IDENTITY" --timestamp "$WORK/$NAME.dmg"
+  codesign --verify --strict "$WORK/$NAME.dmg"
+fi
 ( cd "$WORK" && ditto -c -k --sequesterRsrc --keepParent "$NAME" "$NAME.zip" )
 ( cd "$WORK" && { shasum -a 256 "$NAME.dmg" "$NAME.zip" | awk '{print $1"  "$2}'; } > "SHA256SUMS-macos" )
 ok "DMG: $(du -h "$WORK/$NAME.dmg" | awk '{print $1}')  ZIP: $(du -h "$WORK/$NAME.zip" | awk '{print $1}')"

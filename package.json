@@ -1,8 +1,8 @@
 {
   "name": "echo-assistant",
-  "version": "0.1.0-alpha.10",
+  "version": "1.0.0",
   "private": true,
-  "description": "A bring-your-own-key personal assistant and coding harness for macOS",
+  "description": "A personal agent for macOS with local memory, proactive preparation and a permissioned workspace",
   "type": "module",
   "engines": {
     "node": ">=22.13.0"
@@ -17,7 +17,10 @@
     "test:proactive": "node tests/proactive-ranking-regressions.mjs && node tests/ahead-regressions.mjs && node tests/discovery-regressions.mjs && node tests/commitment-research-regressions.mjs && node tests/research-regressions.mjs && node tests/research-api-regressions.mjs && node tests/follow-up-read-regressions.mjs && node tests/proactive-ui-regressions.mjs && node tests/attention-timing-regressions.mjs",
     "menubar:build": "mkdir -p build && swiftc -O -o build/EchoBar menubar/main.swift menubar/EchoBar.swift menubar/CompanionOverlay.swift menubar/ReturnNotes.swift && if [ \"$(uname -m)\" = arm64 ]; then swiftc -O -parse-as-library -target arm64-apple-macos13.0 -o build/EchoNoteModel menubar/NoteModel.swift || rm -f build/EchoNoteModel; fi",
     "install:daemon": "./install.sh",
-    "package": "bash scripts/package.sh"
+    "test:mac": "bash scripts/test-macos.sh",
+    "package": "bash scripts/package.sh",
+    "package:mac": "bash scripts/macos-package.sh",
+    "verify:release": "bash scripts/verify-release.sh"
   },
   "repository": {
     "type": "git",

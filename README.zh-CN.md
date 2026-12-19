@@ -4,7 +4,7 @@
 
 **运行在你自己 Mac 上的个人助理。**
 
-[从源码运行](#从源码运行) · [下载 alpha.10](https://github.com/Lazarus-coder/echo-assistant/releases/tag/v0.1.0-alpha.10) · [权限与数据](docs/zh-CN/permissions.md) · [English](README.md)
+[从源码运行](#从源码运行) · [1.0.0 版本说明](docs/zh-CN/release-notes-1.0.0.md) · [权限与数据](docs/zh-CN/permissions.md) · [English](README.md)
 
 </div>
 
@@ -22,10 +22,12 @@ Echo 记得你正在做的事，留意你关心的变化，也能在你开口之
 
 | 版本 | 包含的功能 |
 |---|---|
-| **[当前源码版](#从源码运行)** | 支持提前准备、查看进展、切换应用时提醒、关注话题和本机 Ollama 设置。下文介绍的是这个版本。 |
-| **[macOS 安装包 · alpha.10](https://github.com/Lazarus-coder/echo-assistant/releases/download/v0.1.0-alpha.10/Echo-0.1.0-alpha.10-macos.dmg)** | 较早的预发布版，支持对话、记忆、目标和工作区工具。其中「目标」叫作「主动服务」，尚未包含「提前准备」。打开 DMG，运行 **Install Echo.command**。[安装指南](docs/zh-CN/getting-started.md) · [发布说明](docs/zh-CN/release-notes-0.1.0-alpha.10.md) |
+| **[1.0.0 源码版](#从源码运行)** | 支持提前准备、查看进展、切换应用时提醒、关注话题和本机 Ollama 设置。下文介绍的是这个版本。 |
+| **[旧版 macOS 安装包 · alpha.10](https://github.com/Lazarus-coder/echo-assistant/releases/download/v0.1.0-alpha.10/Echo-0.1.0-alpha.10-macos.dmg)** | 较早的预发布版，支持对话、记忆、目标和工作区工具。其中「目标」叫作「主动服务」，尚未包含「提前准备」。打开 DMG，运行 **Install Echo.command**。[安装指南](docs/zh-CN/getting-started.md) · [发布说明](docs/zh-CN/release-notes-0.1.0-alpha.10.md) |
 
-两个版本都支持运行 macOS 13 或更高版本的 Apple 芯片和 Intel Mac。请先安装 **Node.js 22.13 或更高版本**。Echo 仍处于 Alpha 阶段，升级前请备份个人资料。
+两个版本都支持运行 macOS 13 或更高版本的 Apple 芯片和 Intel Mac。请先安装 **Node.js 22.13 或更高版本**。升级前请[备份个人资料](docs/zh-CN/getting-started.md#升级与卸载)。
+
+1.0.0 可从源码运行，也可以[在本机构建 DMG 和 ZIP](docs/zh-CN/development.md#测试与打包)。本机安装包尚未完成 Developer ID 签名和 Apple 公证，暂无公开的 1.0.0 安装包。
 
 ## 从源码运行
 
@@ -69,12 +71,12 @@ npm run menubar:build
 
 对话、记忆、随手记和目标保存在本机。你可以在 **记忆** 中查看或删除已保存的事实。后台检查需要 Mac 处于唤醒状态且 Echo 正在运行。
 
-新建的个人资料默认只允许本机连接。升级会保留原有网络设置。如果你使用过 alpha.6，请检查[网络与口令设置](docs/zh-CN/permissions.md#登录启动与访问地址)。
+默认只允许本机连接。要在局域网使用 Echo，请在本机[设置密码、开启登录保护并选择局域网监听](docs/zh-CN/permissions.md#登录启动与访问地址)，然后重启服务。
 
 使用远程模型时，服务商会收到本次请求所需的上下文，并可能收取费用。搜索词会发送给搜索服务商。屏幕感知默认关闭，选择深度记忆档位会开启它。屏幕分析可能向模型发送识别出的文字或截图。Echo 不会自动导入收件箱、日历或浏览历史。
 
 工作区访问和后台研究分别授权。后台研究可以读取获准的资料，无法修改文件或运行命令。Shell 和 MCP 调用需要批准。Shell 命令以你的账户权限执行。[查看权限与数据说明](docs/zh-CN/permissions.md)
 
-[安装与卸载](docs/zh-CN/getting-started.md) · [开发与测试](docs/zh-CN/development.md) · [设计调研](docs/zh-CN/landscape.md) · [产品页面](site/) · [版本记录](CHANGELOG.md) · [反馈问题](https://github.com/Lazarus-coder/echo-assistant/issues)
+[安装与卸载](docs/zh-CN/getting-started.md) · [开发与测试](docs/zh-CN/development.md) · [记忆检索评测](benchmarks/README.md) · [设计调研](docs/zh-CN/landscape.md) · [产品页面](site/) · [版本记录](CHANGELOG.md) · [反馈问题](https://github.com/Lazarus-coder/echo-assistant/issues)
 
 本仓库目前没有许可证文件。如需复用，请联系维护者。

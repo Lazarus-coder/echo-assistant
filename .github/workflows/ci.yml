@@ -27,3 +27,6 @@ jobs:
       - run: npm run test:regressions
       - run: node tests/installer-regressions.mjs
       - run: npm run selftest
+      - name: Check the Mac menu, app reminders and model helper
+        if: matrix.node == 22
+        run: npm run test:mac

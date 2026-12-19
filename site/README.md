@@ -1,20 +1,20 @@
 # Echo product site
 
-A bilingual, responsive product and download page. The page uses plain HTML, CSS, and JavaScript, with no build step or external asset dependencies.
+Echo’s bilingual product pages use plain HTML, CSS, and JavaScript. All assets are local and no build step is required.
 
 - [中文](index.html)
 - [English](en.html)
 - [Local preview instructions](../docs/development.md#preview-the-product-site)
 
-GitHub displays the HTML as source. To view the page, open `index.html` in a browser or serve this directory locally. This directory is ready for static hosting; committing it does not publish a hosted website.
+Open either HTML file in a browser or serve this directory locally. GitHub displays the files as source. Publishing the site requires a separate deployment.
 
 ## Updating a release
 
-Update both pages together: version, download URL, release notes, system requirements, and any changes to product behavior. Use an explicit release tag while Echo has only prereleases; GitHub's `/releases/latest` endpoint does not select them.
+Echo 1.0.0 is available as source and can be built locally. Both pages link to the source instructions on `main` in [English](../README.md#run-from-source) and [Simplified Chinese](../README.zh-CN.md#从源码运行). The alpha.10 links are historical.
 
-Installation and permissions links point to the guides on `main`. Label source-only features where the site describes them alongside a published download.
+When a public installer ships, verify its tagged release, download and checksums before linking it. Update both languages together and check the setup guide, permissions, system requirements and menu names.
 
-The interface illustrations are sample workflows, not screenshots of the live app. The README preview images capture this product page. Keep them aligned with visible changes to the first screen.
+The interface illustrations show sample workflows. The README preview images capture this product page. Keep them aligned with visible changes to the first screen.
 
 ## Design
 

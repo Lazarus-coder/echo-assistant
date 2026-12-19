@@ -1,58 +1,47 @@
 # Getting started
 
-[Simplified Chinese](zh-CN/getting-started.md) · [Product overview](../README.md)
+[Simplified Chinese](zh-CN/getting-started.md) · [Product overview](../README.md) · [1.0.0 release notes](release-notes-1.0.0.md)
 
 ## Before you install
 
-Echo is an alpha app for macOS 13 or newer, with one installer for Apple Silicon and Intel. Install **Node.js 22.13 or newer** first; the app's runtime dependencies are bundled in the macOS package, but Node itself is not. Have a compatible model endpoint and API key ready, or enter them later in the setup wizard.
+This guide covers the **1.0.0 source and locally built Mac candidate**. The public installer is still [alpha.10 (DMG, ZIP and checksums)](https://github.com/Lazarus-coder/echo-assistant/releases/tag/v0.1.0-alpha.10). Its menus and features differ. If you already use Echo, [make a backup first](#upgrade-or-remove).
 
-[Download the alpha.10 macOS installer (DMG)](https://github.com/Lazarus-coder/echo-assistant/releases/download/v0.1.0-alpha.10/Echo-0.1.0-alpha.10-macos.dmg). The prerelease also includes a ZIP and SHA-256 checksums. [Release notes and downloads](https://github.com/Lazarus-coder/echo-assistant/releases/tag/v0.1.0-alpha.10)
+Use macOS 13 or later on Apple silicon or Intel. Install **Node.js 22.13 or later** separately. The Mac package includes the app’s runtime dependencies. For chat, choose an OpenAI-compatible provider or a downloaded Ollama model. Apple’s built-in model supports optional preparation only.
 
 ## Install and connect
 
-In alpha.10, choose your language on the sign-in or setup screen. You can change it later under **Settings → Language**. Existing profiles start in Simplified Chinese. New profiles use the system language when supported, with English as the fallback.
+1. For a local Mac package, open the DMG or extract the ZIP and run **Install Echo.command** with the other files beside it. You can skip entering credentials until setup. The installer places Echo under `~/Library/Application Support/Echo` and registers the service and menu bar app to start at login. For a checkout, follow [Using the source build](#using-the-source-build).
+2. Open chat on the Mac running Echo. Choose your language and model provider. Enter a key if required. **Check connection** requests the model list. You can also enter a known model ID without making that request. Under **Background and image models**, choose a utility model for memory and research or leave it blank to use the default. Images require a suitable model.
+3. Choose a memory profile and review search and permissions. **Deep** enables screen awareness and needs macOS Screen Recording permission. Workspace tools, background research and companion mode have separate controls. Change the interface language later in **Settings → Language**.
 
-1. Open the DMG or unpack the ZIP, then run **Install Echo.command**.
-2. Follow the installer and open the chat window. Enter your endpoint, API key, default model, and utility model in the wizard. Image features need a model that supports them.
-
-   Enter a known chat model ID to finish setup without a provider request. **Test connection and list models** optionally reads the provider’s model catalog. A chat reply verifies generation with the selected model. Memory extraction and research use your utility model, falling back to your default model. Echo uses your default model to word a proactive chat reminder.
-
-   If your installation uses a named key variable, set its name in `config.json` and its value in the environment or setup wizard. Switching a model endpoint in setup or through the settings API requires the key for the new destination.
-3. Choose a memory level. Background research, workspace tools, screen awareness, and companion mode have their own controls. Selecting the deep memory profile enables screen awareness, which also needs macOS Screen Recording permission.
-
-The installer places Echo and its data under `~/Library/Application Support/Echo` and registers the service and menu-bar app to start at login. The app uses ad-hoc signing rather than an Apple Developer ID signature; do not expect a notarized distribution. macOS may require you to approve opening it. Use the downloaded release's installation instructions and verify its origin before opening it.
+A default local build uses an ad-hoc signature. It does not identify the publisher or establish Apple notarization. Verify the package’s origin before opening it. If macOS blocks an unverified copy, obtain a trusted build.
 
 ### Using the source build
 
-**Use a model on this Mac.** Start [Ollama](https://docs.ollama.com/api/openai-compatibility) with a downloaded model. Choose **Ollama (local)** during setup, then **Check connection** and select the model. Echo sends no API key and follows no model redirects at `http://127.0.0.1:11434/v1`. An existing provider key stays saved. Switching back to a different endpoint requires its key. Use a different address for a proxy that needs authentication. Ollama can also serve cloud models. For local chat, choose a downloaded model and turn off web search, background web research and external tools.
+From the checkout, run `./install.sh` for login services. Building the menu bar app requires Apple’s command line tools. For a foreground instance and dependency setup, see the [developer guide](development.md). The source build normally keeps its profile in the checkout.
 
-In the source build, **Goals** replaces the **Proactive assistance** tab. Open it to add a goal, adjust background research, or open **Reminder preview**. Use **Catch up** in the chat header to return to work. During setup, **Check connection** lists available models. Optional model choices are under **Background and image models**.
+**Use a model on this Mac.** Start [Ollama](https://docs.ollama.com/api/openai-compatibility) with a downloaded model. Choose **Ollama (local)** in setup, select **Check connection**, then choose that model. At exactly `http://127.0.0.1:11434/v1`, Echo sends no API key and follows no model redirects. An existing provider key stays saved. Switching to another authenticated endpoint requires its key. Ollama also supports cloud models. For local chat, choose a downloaded model and turn off web search, background web research and external tools.
 
 ## Choose your access and data settings
 
-- **Network access.** Fresh profiles from alpha.8 onward use loopback. For phone access, set a password and enable authentication, then set `"bind": "all"` in `config.json` and restart. If upgrading from alpha.6, review the existing network settings. That version enabled LAN access without a password by default. [Network controls](permissions.md#5-network-exposure)
-- **Model and search:** content used in answers goes to the endpoint you choose; search queries go to the configured search provider. Review their data terms and usage charges. Local record storage does not mean every request stays on your device.
-- **Research:** enable it in **Proactive assistance**, choose sources per goal, and review the results. Research and notification controls are independent. Checks pause when the Mac sleeps or Echo stops.
-- **Follow-ups.** Open **Proactive assistance** to create a goal, set its date and choose sources, or try “Track my proposal until Friday” in chat. Check the saved date, then ask “Show me the proposal draft.” You can read the draft and its sources with proactive messages off. If the draft asks a question, open it in **Proactive assistance**, enter your answer and choose **Answer and continue preparation**. Your answer stays beside the original question. The goal shows when the next draft is ready.
-- **Recall in a reply.** Expand **Memory retrieved for this reply** under a chat reply to see the facts retrieved for that turn. The list shows facts that are still active and match the original text. Choose **Manage memory** to open your memory settings.
-- **Tools:** workspace file access must be enabled. Shell and MCP calls need approval and can act with the privileges of your account or the configured server. Stop does not undo a completed action.
+- **Phone access.** Echo normally listens only on this Mac. For LAN access, set a password, enable **Require a password**, set `"bind": "all"` in `config.json` and restart. Without both a saved password and `"requirePassword": true`, 1.0.0 stays on loopback. Use a trusted network. [Network controls](permissions.md#5-network-exposure)
+- **Model and search.** The selected model receives the context used for your request. Search terms go to configured search providers. Check their data policies and charges. By default, screen awareness uses local OCR and can send recognized text to your model. Image mode can send screenshots.
+- **Goals.** Set a deadline and choose sources, or select **Watch a topic** for recurring public web research. Review drafts under **Goals** or open **Catch up** in chat. **Mark reviewed** clears a reminder without rating it. An open question still accepts **Answer and continue preparation**. Checks pause while Echo is stopped or the Mac sleeps.
+- **Private preparation.** Use [Quick Note](permissions.md#quick-note-in-source-builds) to save a note or ask for a draft when you return to an app. For unfinished projects with repeated evidence, opt in separately under **Settings → Reminders → Prepare ahead**. Review [what goes to the model](permissions.md#prepare-ahead) before enabling it.
+- **Memory and tools.** Expand **Memory retrieved for this reply** to check active facts used for a turn. **Manage memory** opens the memory controls. File access starts off. Every Shell or MCP tool call needs approval, and stopping a run cannot undo completed actions.
 
-The app does not automatically import your browser, email, or calendar. Screen context is optional; on-device OCR is the default, while image mode can send screenshots to your chosen model.
-
-For a goal saved by an earlier checkout, open its editor and check **Prepare future updates**. Choose **Near the deadline** for a date, or **On source changes or approaching deadlines** for a date and sources. Existing goals keep their saved choice because some users explicitly selected manual preparation.
+Older goals keep their original schedule. In the goal editor, check **Prepare future updates**. Choose **Near the deadline** for a date alone or **On source changes or approaching deadlines** to track both.
 
 ## Confirm setup or find help
 
-Open the chat window from the Echo menu-bar icon. Save your provider and model in the setup wizard, then send a short message. An open window confirms that the interface is available; a successful reply also checks your configured model connection.
-
-If the window does not open or replies fail, open Terminal in `~/Library/Application Support/Echo` and run `./bin/echo status` for service information or `./bin/echo logs` to follow the logs. Stop following logs with Ctrl+C. When [reporting an issue](https://github.com/Lazarus-coder/echo-assistant/issues), include the Echo version, macOS version, steps to reproduce, and a relevant error with credentials and personal content removed.
-
-If alpha.6 reports a healthy service but opening chat returns HTTP 500 under the default installation path, the space in `Application Support` can prevent it from finding the page. Alpha.10 fixes this path handling. Check for a legacy profile before upgrading.
+Send a short message to verify generation with your chosen model. If chat won’t open or replies fail, run `./bin/echo status` or `./bin/echo logs` from the installation directory. Press Ctrl+C to stop following logs. When [reporting a problem](https://github.com/Lazarus-coder/echo-assistant/issues), include the Echo and macOS versions, steps to reproduce and an error with credentials and personal content removed.
 
 ## Upgrade or remove
 
-**Upgrading an installation under Application Support.** Some older builds wrote the active profile to a second folder whose name contains the literal characters `%20`. If the service log reports a legacy profile, stop Echo and back up both `~/Library/Application Support/Echo` and `~/Library/Application%20Support/Echo`. Restore the intended `config.json` and `data/` together under the real installation path, checking both copies of `data/echo.env` for the credentials you intend to keep. Keep the other profile as a separately named backup, then restart. Echo checks for this ambiguity before serving chat. Source launches can also select an existing profile with explicit `ECHO_CONFIG` and `ECHO_DATA_DIR` paths.
+1. **Before upgrading**, run `./bin/echo down` from the installation directory or stop the foreground process. Copy the entire installation to a private backup outside it. Include `config.json` if present and all of `data/`, including credentials and `data/runs/`. Back up any custom `ECHO_CONFIG` and `ECHO_DATA_DIR` paths too. Chat exports omit command output and file snapshots.
+2. Run the new installer at the same location. It checks the existing profile and stages replacements. If activation fails, it tries to restore the earlier files and services. Keep any recovery directories named in the error. After installation, check `./bin/echo status`, open an existing chat and test a reply.
+3. **To roll back after a successful upgrade**, stop Echo and save the newer profile separately. Restore the previous program and its matching configuration and data together at the original path, then run `./bin/echo up`. Changes made since the backup stay in the newer copy. The installer removes its temporary recovery copies after success.
 
-Back up the installation's `data/` directory before upgrading. Conversation exports do not include separate command outputs and file snapshots in `data/runs/`; include that directory when those records matter. Alpha interfaces and data formats can change.
+**Older Application Support installs.** If Echo reports a legacy profile, back up both `~/Library/Application Support/Echo` and `~/Library/Application%20Support/Echo` while stopped. Check both copies of `data/echo.env`. Restore the intended `config.json` and `data/` together under the path with a real space. Keep the other copy under a separate name before restarting.
 
-To remove the installation, first back up any data you want to keep, then use **Uninstall Echo.command** from the release package. Confirming uninstallation deletes the app and its data, including memories and conversations; cancelling leaves the installation in place. Deleting local records does not retract data already sent to a provider. For source installation and service commands, use the [developer guide](development.md).
+To remove a packaged installation, back up what you want to keep and run **Uninstall Echo.command**. Confirming deletes the app and its local data, including memories and conversations. Deleting local records cannot retract requests already sent to a provider.

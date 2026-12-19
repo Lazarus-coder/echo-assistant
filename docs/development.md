@@ -30,7 +30,7 @@ To install a persistent source instance, run `./install.sh`. It installs locked 
 |---|---|
 | `ECHO_DATA_DIR` | Override the runtime data directory; defaults to `data/` in this checkout. |
 | `ECHO_CONFIG` | Override the config file; defaults to `config.json` in this checkout. |
-| `ECHO_BIND` | New profiles listen on loopback. `all` selects LAN listening on restart. `local` forces loopback. |
+| `ECHO_BIND` | New profiles listen on loopback. `all` requests LAN on restart only with login enabled and a password set. `local` forces loopback. |
 | `ECHO_LANGUAGE` | Choose `en` or `zh-CN` for this terminal invocation or as the initial language of a new profile. The app saves subsequent changes through Settings. |
 | `ECHO_PORT` | Override the configured port. |
 | `ECHO_LOG_LEVEL` | Set `debug`, `info`, `warn`, or `error`. |
@@ -55,7 +55,7 @@ Run `./bin/echo` from the installation you intend to control. These commands tar
 | `./bin/echo forget` | Inspect the forgetting log. |
 | `./bin/echo auth on`, `./bin/echo passwd` | Enable password protection and set its password. |
 
-New profiles listen on the Mac's loopback interface. To share Echo on your network, configure password protection and explicitly select `bind: "all"` in the config file or set `ECHO_BIND=all` before restart. If a password is required but has not been set yet, the service starts on loopback. After setting the password, restart to apply the requested LAN binding. Settings and `./bin/echo status` show the running listener. Workspace execution, approvals, and artifacts remain restricted to host connections.
+New profiles listen on the Mac's loopback interface. To share Echo on your network, configure password protection and explicitly select `bind: "all"` in the config file or set `ECHO_BIND=all` before restart. If either safeguard is missing, Echo starts on loopback. After setting the password, restart to apply the requested LAN binding. Settings and `./bin/echo status` show the running listener. Workspace execution, approvals, and artifacts remain restricted to host connections.
 
 ## Tests
 
@@ -132,6 +132,23 @@ Open [the Chinese page](http://127.0.0.1:4173/) or [the English page](http://127
 
 ## Packaging
 
-`npm run package` produces a source archive from tracked files at `HEAD`. The script requires a clean working tree by default, checks that [product-journey.md](product-journey.md) covers the package version, and verifies version consistency and the dependency lock file. Package verification extracts the archive, installs dependencies and runs the offline evaluator in a temporary profile. `npm run package -- --no-verify` produces an unverified archive.
+Start from a clean checkout on macOS with Node, npm and the Xcode command line tools. Keep the version, lockfile, release notes and [product record](product-journey.md) together. The release scripts read tracked files from the current commit.
 
-Keep release notes tied to the revision being packaged. Document actual validation and remaining limitations without reusing historical test totals. Packaging, signing, and publishing are separate actions.
+```sh
+npm ci --omit=dev --ignore-scripts
+npm run test:regressions
+node tests/installer-regressions.mjs
+npm run selftest
+npm run test:mac
+npm run package
+npm run package:mac
+npm run verify:release -- --local
+```
+
+The native tests need a logged-in Mac session. The [memory benchmark](../benchmarks/README.md) is optional and uses a separate public dataset. The source build checks for private files and tests an extracted archive. The Mac build compiles both architectures, bundles locked dependencies, mounts the DMG and tests an installation in a temporary profile without registering services. Verify the source archive, DMG, ZIP and both checksum files together in `dist/` or point `ECHO_DIST` to a directory containing them.
+
+### Public distribution
+
+Local signatures are ad hoc. For a distribution build, set `ECHO_SIGN_IDENTITY` to the full Developer ID Application identity when running `npm run package:mac`. A signing failure stops the build. Packaging never submits files to Apple or publishes a release.
+
+Follow [Apple’s notarization process](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution). Staple the accepted ticket to the app before recreating the ZIP and signed DMG from the same folder. Notarize and staple the final disk image. Regenerate `SHA256SUMS-macos` over the final DMG then ZIP with `shasum -a 256`. Run **`npm run verify:release`** without the local flag to require Developer ID, hardened runtime, timestamps, stapled tickets and Gatekeeper checks. Test a downloaded copy on a separate Mac before publishing. For rollback, retain the previous artifacts and follow the [profile recovery steps](getting-started.md#upgrade-or-remove).

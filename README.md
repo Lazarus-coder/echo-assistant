@@ -4,7 +4,7 @@
 
 **A personal agent that runs on your Mac.**
 
-[Run from source](#run-from-source) · [Download alpha.10](https://github.com/Lazarus-coder/echo-assistant/releases/tag/v0.1.0-alpha.10) · [Permissions](docs/permissions.md) · [简体中文](README.zh-CN.md)
+[Run from source](#run-from-source) · [1.0.0 release notes](docs/release-notes-1.0.0.md) · [Permissions](docs/permissions.md) · [简体中文](README.zh-CN.md)
 
 </div>
 
@@ -22,10 +22,12 @@ Suppose Echo remembers you need to check Friday's lunch options. As you return t
 
 | Version | What you get |
 |---|---|
-| **[Current source](#run-from-source)** | Prepare ahead, Catch up, app-specific reminders, topic watches, and local Ollama setup. The features below describe this version. |
-| **[macOS installer · alpha.10](https://github.com/Lazarus-coder/echo-assistant/releases/download/v0.1.0-alpha.10/Echo-0.1.0-alpha.10-macos.dmg)** | An earlier prerelease with chat, memory, goals, and workspace tools. Look for **Proactive assistance** instead of **Goals**. Prepare ahead requires the source build. Open the DMG and run **Install Echo.command**. [Installation guide](docs/getting-started.md) · [Release notes](docs/release-notes-0.1.0-alpha.10.md) |
+| **[1.0.0 source](#run-from-source)** | Prepare ahead, Catch up, app-specific reminders, topic watches, and local Ollama setup. The features below describe this version. |
+| **[Older Mac installer · alpha.10](https://github.com/Lazarus-coder/echo-assistant/releases/download/v0.1.0-alpha.10/Echo-0.1.0-alpha.10-macos.dmg)** | An earlier prerelease with chat, memory, goals, and workspace tools. Look for **Proactive assistance** instead of **Goals**. Prepare ahead requires the source build. Open the DMG and run **Install Echo.command**. [Installation guide](docs/getting-started.md) · [Release notes](docs/release-notes-0.1.0-alpha.10.md) |
 
-Both versions support macOS 13 or newer on Apple silicon and Intel. Install **Node.js 22.13 or newer** first. Echo is in alpha. Back up your profile before upgrading.
+Both versions support macOS 13 or newer on Apple silicon and Intel. Install **Node.js 22.13 or newer** first. [Back up your profile](docs/getting-started.md#upgrade-or-remove) before upgrading.
+
+Run 1.0.0 from source or [build a local DMG and ZIP](docs/development.md#packaging). The local builds have ad-hoc signatures. Public Mac distribution is pending Developer ID signing and Apple notarization.
 
 ## Run from source
 
@@ -69,12 +71,12 @@ On the host Mac, open **Settings → Reminders** and turn on [**Prepare ahead**]
 
 Your conversations, memory, notes, and goals are stored locally. Review or remove remembered facts in **Memory**. Background checks run while Echo is running and your Mac is awake.
 
-New profiles accept connections only from this Mac. Upgrades keep your existing network settings. If you used alpha.6, check your [network and password settings](docs/permissions.md#5-network-exposure).
+Echo listens on this Mac by default. To use it on a trusted LAN, [set a password, require login and enable LAN access](docs/permissions.md#5-network-exposure) on the host Mac, then restart Echo.
 
 A remote model provider receives the context used for each request and may charge for it. Search terms go to your search provider. Screen awareness starts off, and choosing the Deep memory profile enables it. Screen analysis can send extracted text or screenshots to your model. Echo has no automatic inbox, calendar, or browser-history import.
 
 Workspace access and background research are separate permissions. Research can read approved sources but cannot edit files or run commands. Shell and MCP calls require approval. Shell commands run with your account's privileges. [Review permissions](docs/permissions.md)
 
-[Setup and removal](docs/getting-started.md) · [Development and tests](docs/development.md) · [Design research](docs/landscape.md) · [Product site](site/) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/Lazarus-coder/echo-assistant/issues)
+[Setup and removal](docs/getting-started.md) · [Development and tests](docs/development.md) · [Memory benchmark](benchmarks/README.md) · [Design research](docs/landscape.md) · [Product site](site/) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/Lazarus-coder/echo-assistant/issues)
 
 There is currently no license file in this repository. Contact the maintainers about reuse.
