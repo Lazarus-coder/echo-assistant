@@ -8,9 +8,10 @@
     <link rel="stylesheet" href="/style.css" />
     <style>
       body { background: var(--bg); }
-      .mini { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100dvh; }
+      .mini { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; height: 100dvh; }
       .mini-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
-      .mini-head b { font-size: 13.5px; }
+      .mini-head b { font-size: 13.5px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+      .mini-foot .composer-bar { justify-content: space-between; flex-wrap: wrap; margin-top: 4px; }
       .mini-head .chip { font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 20px; padding: 1px 8px; }
       .mini-thread { overflow: auto; padding: 12px; display: flex; flex-direction: column; gap: 12px; }
       .mini-thread .msg.assistant .content { font-size: 14px; }
@@ -27,18 +28,14 @@
         <img src="/logo.svg" width="18" height="18" alt="" />
         <b id="topic">{{html:companion}}</b>
         <span class="chip" id="scenario">—</span>
-        <span class="muted small right" id="model"></span>
       </div>
       <div class="mini-thread" id="thread" aria-label="{{html:chatMessages}}"><div class="mini-empty">{{html:connecting}}</div></div>
       <div class="mini-foot">
         <form id="composer" class="composer">
           <textarea id="input" rows="1" aria-label="{{html:message}}" placeholder="{{html:continueThisConversationEnterToSend}}"></textarea>
           <div class="composer-bar">
-            <div class="composer-meta"><span class="muted" id="hint"></span></div>
-            <div class="composer-actions">
-              <button type="button" class="btn ghost small" data-act="open-main" disabled>{{html:openInMainWindow}}</button>
-              <button type="submit" class="btn primary" id="send" disabled>{{html:send}}</button>
-            </div>
+            <button type="button" class="btn ghost small" data-act="open-main" disabled>{{html:openInMainWindow}}</button>
+            <button type="submit" class="btn primary" id="send" disabled>{{html:send}}</button>
           </div>
         </form>
       </div>

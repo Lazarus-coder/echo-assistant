@@ -160,15 +160,61 @@ test('returning to an open tab after six hours links directly to the saved draft
     requests.push(route)
     return { items: [{ kind: 'drafts', count: 1, drafts: [{ id: 'draft1', commitmentId: 'g1', title: 'Review <notes>' }] }] }
   }
-  h.get('#threadInner').prepend = (card) => cards.push(card)
+  h.get('#threadInner').append = (card) => cards.push(card)
+  Object.assign(h.get('#thread'), { scrollHeight: 2000, scrollTop: 1200, clientHeight: 800 })
   h.run('api = fetchBrief')
   h.document.hidden = false
   h.listeners.get('visibilitychange').forEach((listener) => listener())
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(cards.length, 1)
+  assert.equal(h.get('#thread').scrollTop, 2000, 'the return brief is visible at the end of a long chat')
   assert.match(cards[0].innerHTML, /data-action="view-preparation" data-preparation-id="draft1" data-commitment-id="g1">Review &lt;notes&gt;/)
   await h.run('maybeShowReturnBrief()')
   assert.equal(requests.length, 1)
+})
+
+test('catch-up combines a deadline and an unanswered draft and links directly to each item', async () => {
+  const h = harness()
+  h.context.brief = { items: [
+    { kind: 'due', goals: [{ id: 'g1', title: 'Trip', deadline: '2026-12-19', stage: 'today' }] },
+    { kind: 'drafts', drafts: [{ id: 'd1', commitmentId: 'g1', title: 'Ticket', question: '<b>Window seat?</b>' }] },
+    { kind: 'failed', goals: [{ id: 'g2', title: 'Failed goal' }] },
+    { kind: 'proactive', count: 1, latest: { id: 'm1', preview: '<img>' } },
+    { kind: 'facts', count: 4 },
+  ] }
+  const html = h.run('catchUpHtml(brief)')
+  assert.equal(html.match(/data-commitment-id="g1"/g).length, 1)
+  assert.match(html, /今天截止 · 2026-12-19 · 待你确认/)
+  assert.match(html, /data-preparation-id="d1"/)
+  assert.match(html, /&lt;b&gt;Window seat/)
+  assert.match(html, /data-commitment-id="g2"/)
+  assert.match(html, /data-message-id="m1"/)
+  assert.doesNotMatch(html, /<img>/)
+  assert.match(html, /data-panel="memory"/)
+  assert.match(h.run('catchUpHtml({ items: [] })'), /目前没有/)
+})
+
+test('manual catch-up reads the last day from any chat, leaves last visit alone and handles retry', async () => {
+  const h = harness()
+  const dialog = h.get('#catchUp')
+  dialog.showModal = () => { dialog.open = true }
+  let body
+  h.get('#catchUpBody').replaceChildren = (node) => { body = node }
+  h.context.localStorage.setItem = () => assert.fail('manual check must not change return timing')
+  h.run("S.current = 'other'; api = async () => { throw new Error('offline') }")
+  await h.run('showCatchUp()')
+  assert.match(body.innerHTML, /data-action="catch-up"/)
+  let since
+  h.context.load = async (route, options) => {
+    assert.equal(options, undefined)
+    since = Date.parse(new URL(route, 'http://localhost/').searchParams.get('since'))
+    return { items: [{ kind: 'facts', count: 1 }] }
+  }
+  h.run('api = load')
+  await h.run('showCatchUp()')
+  assert.ok(Math.abs(Date.now() - since - 86400000) < 5000)
+  assert.match(body.innerHTML, /新增记忆 · 1/)
+  assert.equal(h.run('S.current'), 'other')
 })
 
 test('accepting a dated suggestion enables its deadline watch', async () => {

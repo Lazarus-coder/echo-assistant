@@ -1,5 +1,29 @@
 # Personal agent designs and what Echo adopted
 
+## Keeping the conversation in focus · 2026-12-19 · source builds
+
+| Public reference | Interaction in Echo |
+|---|---|
+| [Meta Muse](https://www.meta.com/help/superintelligence/1331373868832401/) keeps an ongoing conversation alongside separate chats. | Keep the main chat first and make earlier conversations easy to scan. A suggested starting point fills the message box and waits for the user to send it. |
+| [ChatGPT’s personal dot](https://help.openai.com/en/articles/20001530-getting-started-with-your-dot) puts activity and decisions within reach of the conversation. | Open **Catch up** from the header, including on phones. Keep approval requests, Stop, interrupted work and direct links to results visible. |
+| [Linear Inbox](https://linear.app/docs/inbox) and the [Raycast action panel](https://manual.raycast.com/action-panel) separate the current item from secondary actions. | Show goals before reminder preferences and saved facts before memory statistics. Put conversation actions under **…**, input tools under **+** and technical history under **Reply details**. |
+
+## Coming back to ongoing work · 2026-12-19 · source builds
+
+Imagine returning to a long chat with reminders off. One draft needs your answer, another is ready, and a third goal has failed. **Catch up** brings those decisions together. A due date and a question on the same goal share one link. Answering the question continues the original goal.
+
+| Design evidence | Decision for Echo |
+|---|---|
+| [Anthropic’s tool search](https://www.anthropic.com/research/advanced-tool-use) loads definitions on demand. The [MCP tools specification](https://modelcontextprotocol.io/specification/2026-07-28/server/tools) describes user control over invocations. | Search large catalogs locally, then send up to five selected definitions through the existing chat API. Keep exact-input approval on every external call. Search costs a tool round, so a one-round configuration keeps direct access. |
+| The [Responses web search guide](https://developers.openai.com/api/docs/guides/tools-web-search/#output-and-citations) describes URL annotations in message content. | Collect cited URLs as well as gateway source lists. Give the model full paths, save the links with the reply and restore them after reload. A link in the footer tells you which sources were returned. It does not verify a claim. |
+| Echo can keep 30 open goals. The chat prompt includes eight and the old tool listed only the newest twelve. | Page through every open goal before completed ones. Keep the next step short in the list and show it in full when the model asks for one goal. |
+
+### Three ideas worth testing next
+
+1. **Show what changed in a source.** Put the previous and current quoted deadline side by side on a refreshed draft. Start with one verified date change, one footer-only edit and one conflicting source. Suppress the comparison when source access is revoked.
+2. **Preview what leaves the Mac.** Before sending a sensitive request, show the destination and which saved facts, excerpts and images will accompany it. Test whether removing one item also excludes it from the actual provider request.
+3. **Resume after an interruption.** Offer a review of saved work, failed checks and effects that remain uncertain. Open the affected chat with a suggested next step. Test that opening the review never replays a command or approves an external action.
+
 ## Coding in a personal conversation · alpha.9
 
 | Reference | Decision for Echo |

@@ -49,7 +49,7 @@ function renderMessage(m) {
   if (m.role === 'user') {
     el.innerHTML = `<div class="body content">${esc(m.content)}</div>`
   } else {
-    el.innerHTML = `<div class="avatar">E</div><div class="body"><div class="content"></div><div class="tail"></div></div>`
+    el.innerHTML = `<img width="20" height="20" src="/logo.svg" alt="Echo" /><div class="body"><div class="content"></div><div class="tail"></div></div>`
     $('.content', el).innerHTML = mdLite(m.content ?? '')
     if (m.companion?.bubbleId === bubbleId && m.id) {
       const timing = m.feedbackTiming ?? m.feedback
@@ -78,14 +78,12 @@ function mdLite(text) {
 async function loadThread(id) {
   const conv = await api(`conversations/${id}`)
   $('#topic').textContent = conv.title ?? '{{msg:companion}}'
-  $('#model').textContent = conv.model ?? ''
   const thread = $('#thread')
   thread.innerHTML = ''
   for (const m of conv.messages ?? []) {
     thread.append(renderMessage(m))
     if (m.companion) {
       $('#scenario').textContent = scenarioLabel[m.companion.scenario] ?? '{{msg:companion}}'
-      $('#hint').textContent = `{{msg:fromSuggestion}} ${m.companion.bubbleId ?? ''}`
     }
   }
   thread.scrollTop = thread.scrollHeight

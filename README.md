@@ -37,6 +37,10 @@ On your Mac, open **Workspace**, choose the project folder and enable workspace 
 
 ## Context that stays useful
 
+**In the source build.** Start with a message or choose an editable suggestion. The **+** beside the message opens image and writing tools. The sliders in the top right open **Chat options** for model, search and thinking. Expand **Reply details** for tool history and usage. The **Goals** tab contains the follow-ups and reminders called **Proactive assistance** in alpha.10.
+
+**Catch up from any chat (source build).** Open **Catch up** in the chat header to see approaching and overdue dates, drafts, unanswered questions and failed preparations. Select an item to open the goal or answer its question. Recent messages from Echo and newly saved facts cover the last 24 hours. This view works with reminders off. Opening it reads local records without calling a model or changing delivery status.
+
 **Memory you can manage.** On a reply that recalled personal facts, open its memory details to see which facts Echo retrieved for that turn. You can inspect, protect, revive, or remove facts in the memory panel.
 
 **When a draft needs your input.** Open the draft in **Proactive assistance**, answer its question, and submit. Echo saves your answer with the question and queues another draft for the same goal. You can come back later with proactive messages off.

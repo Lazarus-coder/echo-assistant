@@ -340,6 +340,60 @@ test('wrong time is available on delivered assistant interventions and leaves ut
   assert.match(notices[1], /已记录过/)
 })
 
+test('a reply keeps sources and interruptions visible while routine diagnostics start closed', () => {
+  const h = harness('en')
+  const tail = element(), detail = element()
+  h.context.wrapper = { querySelector: (selector) => selector === '.tail' ? tail : detail }
+  h.context.reply = {
+    model: 'example-model', usage: { prompt_tokens: 102, completion_tokens: 18 },
+    reasoning: '<private>', runId: 'r1', runStatus: 'completed', finishReason: 'length',
+    tools: [{ name: 'local_time', ok: true }], sources: [{ url: 'https://example.org/', title: 'Guide' }],
+  }
+  h.run('renderTail(wrapper, reply)')
+  assert.match(tail.innerHTML, /class="notice"/)
+  assert.match(tail.innerHTML, /class="src"/)
+  assert.doesNotMatch(tail.innerHTML, /example-model|102|local_time|private|view-run/)
+  assert.match(detail.innerHTML, /^<details class="fold"><summary>Reply details<\/summary>/)
+  assert.match(detail.innerHTML, /102 input.*example-model.*&lt;private&gt;.*local_time.*view-run/s)
+  assert.doesNotMatch(detail.innerHTML, /<details[^>]* open|<private>/)
+  assert.match(h.run('runFeedbackHtml(messageRun(reply))'), /Recorded 1 step · Completed 1 step</)
+  const card = element()
+  h.context.node = { querySelector: (selector) => selector === '.run-feedback' ? card : null }
+  h.run('updateRunFeedback(node, messageRun(reply))')
+  assert.equal(card.removed, true)
+})
+
+test('Escape dismisses the options menu without stopping a stream', async () => {
+  const h = harness('en')
+  const menu = element()
+  menu.dataset.open = 'true'
+  menu.trigger = element()
+  menu.contains = () => false
+  h.collections.set('.popover[data-open]', [menu])
+  h.get('#drawer').hidden = true
+  h.run('S.stream = {}; stopReply = () => { throw Error("unexpected cancellation") }')
+  await h.document.dispatch('keydown', { key: 'Escape', target: menu })
+  assert.equal(menu.dataset.open, undefined)
+  assert.equal(menu.trigger['aria-expanded'], 'false')
+})
+
+test('chat footers restore saved and legacy web sources once without unsafe links', () => {
+  const h = harness()
+  const tail = element()
+  h.context.wrapper = { querySelector: () => tail }
+  const link = { url: 'https://example.org/guide?a=1&b=2', title: '<Guide>' }
+  const tools = [{ name: 'web_search', sources: [link, link, { url: 'javascript:alert(1)' }, { url: 'https://user:secret@example.org/' }] }]
+  h.context.reply = { tools }
+  h.run('renderTail(wrapper, reply)')
+  assert.equal((tail.innerHTML.match(/class="src"/g) ?? []).length, 1)
+  assert.match(tail.innerHTML, /href="https:\/\/example.org\/guide\?a=1&amp;b=2".*&lt;Guide&gt;/)
+  assert.doesNotMatch(tail.innerHTML, /javascript:|secret/)
+  h.context.reply = { tools, sources: [{ url: 'https://example.org/current' }] }
+  h.run('renderTail(wrapper, reply)')
+  assert.match(tail.innerHTML, /example.org\/current/)
+  assert.doesNotMatch(tail.innerHTML, /guide/)
+})
+
 test('chat footers link each distinct saved draft once, using only a successful draft lookup', () => {
   const h = harness()
   const tail = element()
@@ -406,6 +460,44 @@ test('reopening setup preserves the manual model, utility model and offline sear
   assert.equal(h.run('W.utilityModel'), 'small')
   assert.equal(h.run('W.order.length'), 0)
   assert.match(h.run('stepModels()'), /<input[^>]+id="wModel"[^>]+value="manual-chat"/)
+  assert.match(h.run('stepModels()'), /<details class="option-group">[\s\S]*for="wUtility"[\s\S]*value="small"[\s\S]*for="wImage"/)
+})
+
+test('setup keeps the selected search services visible without closing options on a change', async () => {
+  const h = harness('en')
+  const box = element()
+  box.dataset.order = 'custom'
+  box.nextElementSibling = element()
+  h.get('#wizard').querySelectorAll = (selector) => selector === '[data-order]' ? [box] : []
+  h.run(`Object.assign(W, { order: ['custom'], catalog: { search: [{id:'custom', label:'My search', ready:true}] } })
+    renderWizard = () => { throw new Error('Keep the focused checkbox mounted') }
+    bindWizard()`)
+  assert.match(h.run('stepSearch()'), /My search<\/p>\s*<details class="option-group">[\s\S]*aria-label="My search"/)
+  box.checked = false
+  await box.dispatch('change')
+  assert.equal(h.get('#wSearchOrder').textContent, 'Web search off')
+  box.checked = true
+  await box.dispatch('change')
+  assert.equal(h.get('#wSearchOrder').textContent, 'My search')
+  assert.equal(box.nextElementSibling.textContent, 1)
+})
+
+test('setup shows access and password status ahead of Mac details and preserves the form during a permission test', async () => {
+  const h = harness('en')
+  const button = element()
+  button.dataset.w = 'perm-test'
+  h.get('#wizard').querySelectorAll = (selector) => selector === '[data-w]' ? [button] : []
+  h.run(`W.perms = { tools: {}, port: 8787, bind: '0.0.0.0', lanUrl: 'http://192.0.2.1:8787', canSetInitialPassword: true }
+    api = async () => ({granted:true})
+    renderWizard = () => { throw new Error('Keep the password and focus in place') }
+    bindWizard()`)
+  const [visible, details] = h.run('stepPermissions()').split('<details class="option-group">')
+  assert.match(visible, /same network[\s\S]*Password protection is off[\s\S]*Screen Recording[\s\S]*id="wPass"/)
+  assert.doesNotMatch(visible, /8787|install.sh/)
+  assert.match(details, /install.sh[\s\S]*8787/)
+  await button.dispatch('click')
+  assert.match(h.get('#wPermOut').textContent, /permission granted/)
+  assert.equal(button.disabled, false)
 })
 
 test('changing wizard endpoints clears credentials and discards pending discovery for the previous endpoint', async () => {
@@ -907,7 +999,7 @@ test('suggestions become editable drafts without submitting or discarding existi
     let submissions = 0
     h.get('#composer').requestSubmit = () => { submissions++ }
     h.context.suggestionEvent = {
-      target: { closest: () => ({ dataset: { action: 'sug' }, textContent: 'Suggested question' }) },
+      target: { closest: () => ({ dataset: { action: 'sug', prompt: 'Suggested question' }, textContent: 'Short label' }) },
     }
     h.run(`S.current = "current";
       S.boot = { config: { upstreamConfigured: true, media: {} } };

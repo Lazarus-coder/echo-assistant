@@ -22,6 +22,10 @@ In alpha.10, choose your language on the sign-in or setup screen. You can change
 
 The installer places Echo and its data under `~/Library/Application Support/Echo` and registers the service and menu-bar app to start at login. The app uses ad-hoc signing rather than an Apple Developer ID signature; do not expect a notarized distribution. macOS may require you to approve opening it. Use the downloaded release's installation instructions and verify its origin before opening it.
 
+### Using the source build
+
+In the source build, **Goals** replaces the **Proactive assistance** tab. Open it to add a goal, adjust background research, or open **Reminder preview**. Use **Catch up** in the chat header to return to work. During setup, **Check connection** lists available models. Optional model choices are under **Background and image models**.
+
 ## Choose your access and data settings
 
 - **Network access.** Fresh profiles from alpha.8 onward use loopback. For phone access, set a password and enable authentication, then set `"bind": "all"` in `config.json` and restart. If upgrading from alpha.6, review the existing network settings. That version enabled LAN access without a password by default. [Network controls](permissions.md#5-network-exposure)

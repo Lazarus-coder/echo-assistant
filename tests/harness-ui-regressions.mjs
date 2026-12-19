@@ -28,6 +28,38 @@ function harness() {
   return { context, document, get, collections, run: (code) => vm.runInContext(code, context) }
 }
 
+test('settings refresh preserves open groups, pending changes and focus after an access change', async () => {
+  const h = harness()
+  h.context.Event = Event
+  const panel = h.get('#panelSettings')
+  const group = { open: true }, replacement = { open: false }
+  const draft = { id: 'setSystem', value: 'Unsent instructions' }
+  const restored = { ...element(), matches: () => false, dispatchEvent() { panel.oninput({ target: this }) } }
+  const toggle = element()
+  let rendered = false
+  panel.querySelectorAll = (selector) => {
+    if (selector === '.option-group') return [rendered ? replacement : group]
+    return selector === '[data-setting-edited]' ? [draft] : []
+  }
+  panel.querySelector = (selector) => {
+    if (selector === '#setSystem') { rendered = true; return restored }
+    if (selector === '#setAuthRequired:disabled') return { id: 'setAuthRequired' }
+    if (selector === '#setAuthRequired') return toggle
+    return selector === '[data-setting-edited]' ? draft : null
+  }
+  h.document.activeElement = h.document.body
+  h.run(`S.boot = {}; api = async route => route === 'settings' ? {
+    config: { models: [], generation: {}, search: {}, dream: {}, memory: {}, proactive: { quietHours: {} }, auth: { required: true } }, mcp: []
+  } : route === 'providers' ? { profiles: {} } : null`)
+  await h.run('renderSettingsPanel()')
+  assert.match(panel.innerHTML, /id="themeBtn"[\s\S]*id="setModel"[\s\S]*<details class="option-group">/)
+  assert.match(panel.innerHTML, /<\/details>\s*<button[^>]+data-action="logout"\s*>[^<]+<\/button>\s*<div class="row settings-save">/)
+  assert.equal(restored.value, draft.value)
+  assert.equal(restored.dataset.settingEdited, 'true')
+  assert.equal(replacement.open, true)
+  assert.equal(toggle.focused, true)
+})
+
 test('approval renders exact multiline input as text and includes project directory', () => {
   const h = harness()
   const step = { id: 'call1', name: 'shell_exec', workspaceRoot: '/tmp/project', approval: { id: 'approval1', status: 'pending', args: { command: "echo '<img src=x onerror=alert(1)>'\nprintf second", cwd: 'src' } } }

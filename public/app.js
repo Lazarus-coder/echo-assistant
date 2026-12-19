@@ -319,6 +319,9 @@ addEventListener('storage', event => {
 
 let gateMode = 'first'
 function showGate(mode) {
+  closeMenus()
+  if ($('#catchUp').open) $('#catchUp').close()
+  clearBrief()
   gateMode = mode ?? 'again'
   S.boot = null
   if (!new URLSearchParams(location.search).has('lang')) {
@@ -357,27 +360,28 @@ function renderConvs() {
   list.innerHTML = convs.length
     ? convs
         .map(
-          (c) => `<li class="conv ${c.id === S.current ? 'active' : ''} ${c.isMain ? 'is-main' : ''}" tabindex="0" data-action="select-conv" data-id="${esc(c.id)}" title="${esc(c.preview || c.title)}">
-            <div class="col">
-              <div class="name">${c.isMain ? '<span>{{html:mainChat}}</span>' : esc(c.title)}${c.unread ? '<i class="dot" title="{{html:newMessages}}"></i>' : ''}${c.pinned && !c.isMain ? '<svg viewBox="0 0 24 24" width="11" height="11" style="fill:currentColor;stroke:none"><path d="M14 3l7 7-4 1-3 3-1 4-4-4-5 5 1-6-4-4 6-1 3-3z"/></svg>' : ''}</div>
-              <div class="sub">${c.isMain ? '{{msg:proactiveUpdatesAppearHere}}' : esc(c.preview || '{{msg:empty}}')} · ${ago(c.updatedAt)}</div>
-            </div>
-            <div class="tools">
-              ${c.isMain ? '' : `<button data-action="pin-conv" data-id="${esc(c.id)}" title="${c.pinned ? '{{msg:unpin}}' : '{{msg:pin}}'}"><svg viewBox="0 0 24 24"><path d="M9 4h6M12 4v9M8 20l4-7 4 7"/></svg></button>`}
-              <button data-action="export-conv" data-id="${esc(c.id)}" title="{{html:exportMarkdown}}"><svg viewBox="0 0 24 24"><path d="M12 4v10M8 10l4 4 4-4M5 19h14"/></svg></button>
-              ${c.isMain ? '' : `<button data-action="del-conv" data-id="${esc(c.id)}" title="{{html:delete}}"><svg viewBox="0 0 24 24"><path d="M5 7h14M9 7V5h6v2M7 7l1 12h8l1-12"/></svg></button>`}
+          (c) => `<li class="conv ${c.id === S.current ? 'active' : ''} ${c.isMain ? 'is-main' : ''}" tabindex="0" data-action="select-conv" data-id="${esc(c.id)}" aria-current="${c.id === S.current}" title="${esc(c.title)}">
+            ${c.isMain ? '<svg viewBox="0 0 24 24" class="i"><path d="M20 15a4 4 0 0 1-4 4H9l-5 2 1-5a5 5 0 0 1-2-4V9a5 5 0 0 1 5-5h8a5 5 0 0 1 5 5v3a5 5 0 0 1-1 3z"/></svg>' : ''}
+            <span class="name">${esc(c.title)}</span>
+            ${c.unread ? '<i class="dot" title="{{html:newMessages}}"></i>' : ''}
+            ${c.pinned && !c.isMain ? '<svg class="i" viewBox="0 0 24 24"><path d="m15 3 6 6-4 1-5 6-4-4 6-5zM10 14l-6 6"/></svg>' : ''}
+            <button class="icon-btn more" popovertarget="menu-${esc(c.id)}" aria-label="{{html:chatActions}} · ${esc(c.title)}">
+              <svg viewBox="0 0 24 24"><path d="M5 12h.5m6.25 0h.5m6.25 0h.5" stroke-width="3"/></svg>
+            </button>
+            <div popover class="popover chat-actions" id="menu-${esc(c.id)}">
+              ${c.isMain ? '' : `<button data-action="pin-conv" data-id="${esc(c.id)}">${c.pinned ? '{{msg:unpin}}' : '{{msg:pin}}'}</button>`}
+              <button data-action="export-conv" data-id="${esc(c.id)}">{{html:exportMarkdown}}</button>
+              ${c.isMain ? '' : `<button class="danger" data-action="del-conv" data-id="${esc(c.id)}">{{html:delete}}</button>`}
             </div>
           </li>`,
         )
         .join('')
     : '<li class="muted small" style="padding:10px">{{html:noMatchingChats}}</li>'
-  $('#memCount').textContent = S.boot?.memory?.observations ?? 0
-  $('#proCount').textContent = S.boot?.proactive?.todayCount ?? 0
   const followBadge = $('#followBadge')
   if (followBadge) {
     const count = S.boot?.followUps ?? 0
     followBadge.hidden = count === 0
-    followBadge.textContent = `{{msg:followUps}} ${count}`
+    followBadge.textContent = count
   }
 }
 
@@ -441,6 +445,11 @@ function selectionDetails(selection) {
   return `<details class="fold"><summary>{{html:whyEchoChoseThis}}</summary><div class="fold-body">${esc(selection.label)}${reasons.length ? `<ul>${reasons.map((reason) => `<li>${esc(reason)}</li>`).join('')}</ul>` : ''}</div></details>`
 }
 
+function messageAction(action, label, path) {
+  return `<button data-action="${action}" aria-label="${label}" title="${label}"><svg class="i" viewBox="0 0 24 24"><path d="${path}"/></svg></button>`
+}
+const copyAction = messageAction('copy-msg', '{{html:copy}}', 'M9 8h10a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2zM3 15V5a2 2 0 0 1 2-2h10')
+
 function messageNode(m) {
   const wrap = document.createElement('div')
   wrap.className = `msg ${m.role === 'user' ? 'user' : 'assistant'}${m.proactive ? ' proactive' : ''}`
@@ -450,29 +459,27 @@ function messageNode(m) {
     wrap.innerHTML = `<div class="body"><div class="content">${esc(m.content)}</div>${imageGallery(imgs)}</div>`
     wrap.insertAdjacentHTML(
       'beforeend',
-      `<div class="msg-actions" style="align-self:flex-start"><button data-action="edit-user">{{html:editAndResend}}</button><button data-action="copy-msg">{{html:copy}}</button>${String(m.content ?? '').trim() ? '<button data-action="adopt-message">{{html:setAsAGoal}}</button>' : ''}</div>`,
+      `<div class="msg-actions">${messageAction('edit-user', '{{html:editAndResend}}', 'M4 20l1-5L17 3a3 3 0 0 1 4 4L9 19zM15 5l4 4')}${copyAction}${String(m.content ?? '').trim() ? messageAction('adopt-message', '{{html:setAsAGoal}}', 'M5 21V4c4-4 10 4 15 0v10c-5 4-11-4-15 0') : ''}</div>`,
     )
-    wrap.style.alignItems = 'flex-end'
     return wrap
   }
+  const run = m.runId && messageRun(m)
   const kindBadge = m.proactive ? `<span class="kind">${KIND_LABEL[m.kind] ?? '{{msg:proactive}}'} {{html:startedByEcho}}</span>` : ''
-  wrap.innerHTML = `<div class="avatar">E</div><div class="body">
-      <div class="meta"><span class="who">Echo</span><span>${fmtTime(m.createdAt)}</span>${kindBadge}
+  wrap.innerHTML = `<div class="body">
+      <div class="meta"><img width="19" height="19" src="/logo.svg" alt=""/><span class="who">Echo</span><span>${fmtTime(m.createdAt)}</span>${kindBadge}
         <span class="msg-actions">
-          <button data-action="copy-msg">{{html:copy}}</button>
-          ${m.proactive ? '' : '<button data-action="regen">{{html:regenerate}}</button>'}
+          ${copyAction}
+          ${m.proactive ? '' : messageAction('regen', '{{html:regenerate}}', 'M20 10a8 8 0 1 0-1 7M20 5v5h-5')}
           ${messageFeedbackHtml(m)}
         </span>
       </div>
-      ${m.reasoning ? `<details class="fold reasoning"><summary>{{html:reasoning}} ${m.reasoning.length} {{html:characters}}</summary><div class="fold-body">${esc(m.reasoning)}</div></details>` : ''}
-      ${(m.tools ?? []).length ? renderSteps(m.tools) : ''}
-      ${m.runId ? (m.tools?.length || m.aborted || m.runStatus && m.runStatus !== 'completed') ? runCardHtml(messageRun(m)) : `<button class="btn small run-link" data-action="view-run" data-id="${esc(m.runId)}">{{html:viewRun}}</button>` : ''}
+      ${run && run.status !== 'completed' ? runCardHtml(run) : ''}
       <div class="content"></div>
       ${selectionDetails(m.selection ?? m.companion?.selection)}
       ${m.followUp ? `<div class="follow-up-suggest"><button class="btn small primary" data-action="adopt-follow-up" data-message="${esc(m.id)}">{{html:startFollowUp}}</button><span class="muted small">${m.followUp.stale ? `{{msg:echoNoticedThis}} ${esc(String(m.followUp.ageDays ?? ''))} {{msg:daysAgoCheckWhetherItIsStill}}` : '{{msg:askEchoToPrepareAndFollowUp}}'}</span></div>` : ''}
       ${m.preparationId || m.commitmentId ? `<button class="btn small result-link" data-action="view-preparation" data-preparation-id="${esc(m.preparationId ?? '')}" data-commitment-id="${esc(m.commitmentId ?? '')}">{{html:viewPreparedWork}}</button>` : ''}
       ${imageGallery(m.images)}
-      <div class="tail"></div>
+      <div class="tail"></div><div class="reply-details"></div>
     </div>`
   $('.content', wrap).innerHTML = md(m.content ?? '')
   renderTail(wrap, m)
@@ -489,7 +496,7 @@ function renderSteps(tools) {
   const detail = tools
     .map((t) => `<div class="st-out">${esc(toolOutputText(t.result ?? t.error).slice(0, 6000))}</div>${artifactLinks(t.artifacts)}`)
     .join('<hr style="border:0;border-top:1px solid var(--border);margin:8px 0"/>')
-  return `<details class="fold steps-fold"><summary>{{html:used}} ${tools.length} {{html:toolCalls}}</summary><div class="fold-body"><div class="steps">${items}</div><div style="margin-top:8px">${detail}</div></div></details>`
+  return `<details class="fold steps-fold"><summary>{{html:toolHistory}} · ${tools.length}</summary><div class="fold-body"><div class="steps">${items}</div><div style="margin-top:8px">${detail}</div></div></details>`
 }
 
 const RUN_STATUS = { pending: '{{msg:queued}}', awaiting_approval: '{{msg:awaitingApproval}}', running: '{{msg:running}}', completed: '{{msg:completed}}', failed: '{{msg:failed}}', cancelled: '{{msg:stopped}}', interrupted: '{{msg:interrupted}}', limit_reached: '{{msg:limitReached}}', denied: '{{msg:denied}}', timed_out: '{{msg:timedOut}}' }
@@ -506,6 +513,9 @@ function messageRun(message) {
     status,
   }
 }
+function stepCount(n) {
+  return `${n} ${n === 1 && UI_LANGUAGE === 'en' ? '{{msg:step}}'.toLowerCase() : '{{msg:steps}}'}`
+}
 function runFeedbackHtml(run) {
   const steps = run.steps ?? []
   const state = (step) => step.status ?? (step.ok === false ? 'failed' : step.ok === true || step.ms != null ? 'completed' : 'pending')
@@ -514,11 +524,11 @@ function runFeedbackHtml(run) {
   const status = run.status === 'running' && waiting ? 'awaiting_approval' : run.status
   const labels = { running: '{{msg:running2}}', awaiting_approval: '{{msg:waitingForYourApproval}}', completed: '{{msg:runCompleted}}', failed: '{{msg:runEncounteredAFailure}}', cancelled: '{{msg:runStopped}}', stop_requested: '{{msg:stopRequested}}', interrupted: '{{msg:runStatusUnknown}}', limit_reached: '{{msg:runLimitReached}}' }
   const counts = [
-    [steps.filter((step) => state(step) === 'completed').length, '{{msg:finish}}'],
+    [steps.filter((step) => state(step) === 'completed').length, '{{msg:completed}}'],
     [steps.filter((step) => ['failed', 'timed_out'].includes(state(step))).length, '{{msg:failed}}'],
-    [steps.filter((step) => state(step) === 'denied').length, '{{msg:deny}}'],
-    [steps.filter((step) => state(step) === 'cancelled').length, '{{msg:stop}}'],
-  ].filter(([count]) => count).map(([count, label]) => `${label} ${count} {{msg:steps}}`)
+    [steps.filter((step) => state(step) === 'denied').length, '{{msg:denied}}'],
+    [steps.filter((step) => state(step) === 'cancelled').length, '{{msg:stopped}}'],
+  ].filter(([count]) => count).map(([count, label]) => `${label} ${stepCount(count)}`)
   const notes = {
     completed: '{{msg:theRecordIncludesEachStepSInputs}}',
     failed: '{{msg:completedStepsAndOutputsAreSavedCheck}}',
@@ -532,7 +542,7 @@ function runFeedbackHtml(run) {
     ? active ? `${status === 'awaiting_approval' ? '{{msg:awaitingApproval2}}' : '{{msg:currentStep}}'}{{msg:labelSeparator}}${active.label || active.name || '{{msg:toolCall}}'}` : run.phase || '{{msg:preparingTheNextStep}}'
     : notes[status] ?? '{{msg:viewTheRunRecordForDetails}}'
   return `<div class="run-feedback-heading"><span class="run-feedback-dot" aria-hidden="true"></span><strong>${esc(labels[status] ?? RUN_STATUS[status] ?? '{{msg:runRecord}}')}</strong></div>
-    <p class="run-feedback-count">${steps.length ? `{{msg:recorded}} ${steps.length} {{msg:steps}}${counts.length ? ` · ${counts.join(' · ')}` : ''}` : '{{msg:noToolsCalled}}'}</p>
+    <p class="run-feedback-count">${steps.length ? `{{msg:recorded}} ${stepCount(steps.length)}${counts.length ? ` · ${counts.join(' · ')}` : ''}` : '{{msg:noToolsCalled}}'}</p>
     <p class="run-feedback-detail">${esc(current)}</p>
     ${run.error && status !== 'cancelled' ? `<p class="err">${esc(toolText(run.error))}</p>` : ''}`
 }
@@ -542,9 +552,9 @@ function runCardHtml(run) {
     <button class="btn small run-link" data-action="view-run" data-id="${esc(run.id)}">{{html:viewStepsAndResults}}</button></section>`
 }
 function updateRunFeedback(node, run) {
-  let card = $('.run-feedback', node)
+  const card = $('.run-feedback', node)
+  if (run.status === 'completed') { card?.remove(); return }
   if (!card) {
-    $('.run-link', node)?.remove()
     $('.content', node).insertAdjacentHTML('beforebegin', runCardHtml(run))
     return
   }
@@ -588,12 +598,17 @@ async function maybeShowReturnBrief() {
   localStorage.setItem('echo.lastVisit', new Date().toISOString())
   if (!last || !Number.isFinite(Date.parse(last))) return
   if (Date.now() - Date.parse(last) < BRIEF_GAP_MS) return
+  const request = S.briefRequest = Symbol()
   try {
     const brief = await api(`brief?since=${encodeURIComponent(last)}`)
+    if (S.briefRequest !== request) return
     S.brief = brief?.items?.length ? brief : null
     $('#briefCard')?.remove()
     const inner = $('#threadInner')
-    if (S.brief && inner && S.current === 'main') inner.prepend(briefCard(brief))
+    if (S.brief && inner && S.current === 'main') {
+      inner.append(briefCard(brief))
+      scrollBottom()
+    }
   } catch {}
 }
 
@@ -602,6 +617,16 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) localStorage.setItem('echo.lastVisit', new Date().toISOString())
   else maybeShowReturnBrief()
 })
+
+function clearBrief() {
+  S.briefRequest = null
+  S.brief = null
+  $('#briefCard')?.remove()
+}
+
+function dueLabel(goal) {
+  return goal.stage === 'overdue' ? '{{msg:overdue}}' : goal.stage === 'today' ? '{{msg:dueToday}}' : '{{msg:dueSoon}}'
+}
 
 function briefCard(brief) {
   const card = document.createElement('div')
@@ -614,10 +639,10 @@ function briefCard(brief) {
 function briefCardHtml(brief) {
   const rows = []
   for (const item of brief.items) {
-    if (item.kind === 'proactive') rows.push(`{{html:echoSent}} <b>${item.count}</b> {{html:proactiveMessages}}${item.latest?.preview ? ` {{msg:latest}}${esc(item.latest.preview)}` : ''}`)
-    else if (item.kind === 'due') rows.push(item.goals.map((g) => `<b>${esc(g.title)}</b> ${g.stage === 'overdue' ? '{{msg:overdue}}' : g.stage === 'today' ? '{{msg:dueToday}}' : '{{msg:dueSoon}}'}{{msg:openParenthesis}}${esc(g.deadline)}{{msg:closeParenthesis}}`).join('{{msg:listClause}}'))
-    else if (item.kind === 'drafts') rows.push(`<b>${item.count}</b> {{html:draftsReadyToReview}} ${(item.drafts ?? []).map((d) => `<button class="btn small result-link" data-action="view-preparation" data-preparation-id="${esc(d.id)}" data-commitment-id="${esc(d.commitmentId)}">${esc(d.title)}</button>`).join(' ')}`)
-    else if (item.kind === 'failed') rows.push(`<b>${item.count}</b> {{html:goalsNeedAnotherPreparationAttempt}}`)
+    if (item.kind === 'proactive') rows.push(`{{html:recentProactiveMessages}} · <b>${item.count}</b>${item.latest?.preview ? ` {{msg:latest}}${esc(item.latest.preview)}` : ''}`)
+    else if (item.kind === 'due') rows.push(item.goals.slice(0, 3).map((g) => `<b>${esc(g.title)}</b> ${dueLabel(g)}{{msg:openParenthesis}}${esc(g.deadline)}{{msg:closeParenthesis}}`).join('{{msg:listClause}}') + (item.count > 3 ? ` +${item.count - 3}` : ''))
+    else if (item.kind === 'drafts') rows.push(`{{html:draftsReadyToReview}} · <b>${item.count}</b><div class="brief-links">${(item.drafts ?? []).slice(0, 3).map((d) => `<button class="btn small result-link" data-action="view-preparation" data-preparation-id="${esc(d.id)}" data-commitment-id="${esc(d.commitmentId)}">${esc(d.title)}</button>`).join(' ')}</div>`)
+    else if (item.kind === 'failed') rows.push(`{{html:goalsNeedAnotherPreparationAttempt}} · <b>${item.count}</b>`)
     else if (item.kind === 'loops') {
       const fresh = item.freshCount ?? 0
       // Older leads need verification before Echo suggests acting on them.
@@ -625,12 +650,57 @@ function briefCardHtml(brief) {
       else if (item.newestDays != null) rows.push(`<b>${item.count}</b> {{html:leadsFirstNoticedAtLeast}} ${item.newestDays} {{msg:daysAgo2}}`)
       else rows.push(`{{html:thereAre2}} <b>${item.count}</b> {{html:leadsOfUnknownAge}}`)
     }
-    else if (item.kind === 'facts') rows.push(`{{html:echoSaved}} <b>${item.count}</b> {{html:newFacts}}`)
+    else if (item.kind === 'facts') rows.push(`{{html:newMemoryCount}} · <b>${item.count}</b>`)
   }
   return `<div class="brief-head"><span>{{html:sinceYouWereAway}}</span><button class="icon-btn" data-action="dismiss-brief" aria-label="{{html:dismissBrief}}"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg></button></div>
     <ul class="brief-list">${rows.map((row) => `<li>${row}</li>`).join('')}</ul>
-    <button class="btn small" data-action="open-panel" data-panel="proactive">{{html:openProactiveAssistance}}</button>`
+    <button class="btn small" data-action="catch-up" aria-haspopup="dialog">{{html:catchUp}}</button>`
 }
+
+function catchUpHtml(brief) {
+  const { due, drafts, failed, proactive, facts, loops } = Object.fromEntries(brief.items.map((item) => [item.kind, item]))
+  const goals = new Map()
+  for (const goal of due?.goals ?? []) goals.set(goal.id, { goal })
+  for (const draft of drafts?.drafts ?? []) goals.set(draft.commitmentId, { ...goals.get(draft.commitmentId), draft })
+  for (const failure of failed?.goals ?? []) goals.set(failure.id, { ...goals.get(failure.id), failure })
+  const rows = []
+  for (const [id, { goal, draft, failure }] of goals) {
+    const labels = []
+    if (goal) labels.push(`${dueLabel(goal)} · ${esc(goal.deadline)}`)
+    if (draft) labels.push(draft.question ? '{{msg:needsYourInput}}' : '{{msg:draftReady}}')
+    if (failure) labels.push('{{msg:preparationFailed}}')
+    rows.push(`<button class="catch-row" data-action="view-preparation" data-preparation-id="${esc(draft?.id)}" data-commitment-id="${esc(id)}">
+      <small class="${failure || goal?.stage === 'overdue' ? 'needs-check' : ''}">${labels.join(' · ')}</small><b>${esc(draft?.title ?? goal?.title ?? failure?.title)}</b>
+      ${draft?.question ? `<span>${esc(draft.question)}</span>` : ''}
+    </button>`)
+  }
+  if (loops?.freshCount) rows.push(`<button class="catch-row" data-action="view-candidates"><b>{{html:itemsToConfirm}} · ${loops.freshCount}</b></button>`)
+  if (!rows.length) rows.push('<p class="muted">{{html:catchUpEmpty}}</p>')
+  if (proactive || facts) rows.push('<h3>{{html:last24Hours}}</h3>')
+  if (proactive) rows.push(`<button class="catch-row" data-action="view-source-message" data-conversation-id="main" data-message-id="${esc(proactive.latest.id)}"><small>{{html:recentProactiveMessages}} · ${proactive.count}</small><span>${esc(proactive.latest.preview)}</span></button>`)
+  if (facts) rows.push(`<button class="catch-row" data-action="open-panel" data-panel="memory"><b>{{html:newMemoryCount}} · ${facts.count}</b></button>`)
+  return rows.join('')
+}
+
+async function showCatchUp() {
+  const dialog = $('#catchUp')
+  // A slow response can only update the element created for this opening.
+  const body = document.createElement('div')
+  body.textContent = '{{msg:loading}}'
+  $('#catchUpBody').replaceChildren(body)
+  if (!dialog.open) dialog.showModal()
+  dialog.scrollTop = 0
+  try {
+    const since = new Date(Date.now() - 24 * 3600000).toISOString()
+    const brief = await api(`brief?since=${encodeURIComponent(since)}`)
+    if (dialog.open) body.innerHTML = catchUpHtml(brief)
+  } catch {
+    body.innerHTML = '<p>{{html:catchUpFailed}}</p><button class="btn small" data-action="catch-up">{{html:refresh}}</button>'
+  }
+}
+$('#catchUp').addEventListener('close', () => {
+  if (!$('#catchUp').open) $('#catchUpBody').replaceChildren()
+})
 
 // The user confirms a proposed follow-up before it becomes a goal.
 async function adoptFollowUp(btn) {
@@ -678,8 +748,15 @@ function renderTail(node, m) {
     const searched = (m.tools ?? []).some((t) => t.name === 'web_search' || t.name === 'web_fetch')
     parts.push(searched ? '{{msg:usedWebSearch}}' : '{{msg:noWebSearch}}')
   }
-  if (m.finishReason === 'length') parts.push('{{msg:lengthLimitReachedSayContinueToKeep}}')
-  if (m.aborted) parts.push('{{msg:stopped}}')
+  const status = m.finishReason === 'length' ? '{{msg:lengthLimitReachedSayContinueToKeep}}' : m.aborted && !m.runId ? '{{msg:stopped}}' : ''
+  const info = $('.reply-details', node)
+  if (info) {
+    const usage = parts.length ? `<div class="usage">${esc(parts.join(' · '))}</div>` : ''
+    const reason = m.reasoning ? `<details class="fold reasoning"><summary>{{html:reasoning}}</summary><div class="fold-body">${esc(m.reasoning)}</div></details>` : ''
+    const steps = m.tools?.length ? renderSteps(m.tools) : ''
+    const run = m.runId && messageRun(m).status === 'completed' ? `<button class="btn small run-link" data-action="view-run" data-id="${esc(m.runId)}">{{html:viewStepsAndResults}}</button>` : ''
+    info.innerHTML = usage || steps || reason || run ? `<details class="fold"><summary>{{html:messageDetails}}</summary><div class="fold-body">${usage}${reason}${steps}${run}</div></details>` : ''
+  }
   const drafts = new Map()
   for (const step of m.tools ?? []) {
     const draft = step.preparation
@@ -687,7 +764,8 @@ function renderTail(node, m) {
   }
   const draftLinks = [...drafts.values()].map((draft) => `<button type="button" class="btn small result-link" data-action="view-preparation" data-preparation-id="${esc(draft.preparationId)}" data-commitment-id="${esc(draft.commitmentId)}">{{html:openDraft}}${esc(draft.title || '{{msg:preparedWork}}')}{{msg:bookTitleEnd}}</button>`).join(' ')
   const hasRecall = m.id && Array.isArray(m.recalled) && m.recalled.length > 0
-  tail.innerHTML = `${draftLinks}${parts.length ? `<div class="usage">${esc(parts.join(' · '))}</div>` : ''}${sourceHtml(m.sources)}${hasRecall ? `<details class="fold recalled-facts"><summary>{{html:memoryRetrievedForThisReply}} ${m.recalled.length} {{html:items}}</summary><div class="fold-body"></div></details>` : ''}`
+  const sources = m.sources ?? (m.tools ?? []).flatMap((step) => step.sources ?? [])
+  tail.innerHTML = `${draftLinks}${status ? `<div class="notice">${status}</div>` : ''}${sourceHtml(sources)}${hasRecall ? `<details class="fold recalled-facts"><summary>{{html:memoryRetrievedForThisReply}} ${m.recalled.length} {{html:items}}</summary><div class="fold-body"></div></details>` : ''}`
   if (hasRecall) {
     const detail = $('.recalled-facts', tail)
     const conversationId = S.current
@@ -712,7 +790,15 @@ async function showRecalledFacts(detail, conversationId, messageId) {
 }
 
 function sourceHtml(sources) {
-  const list = (sources ?? []).filter((s) => /^https?:\/\//i.test(s?.url ?? '')).slice(0, 8)
+  const list = []
+  for (const item of sources ?? []) {
+    if (!/^https?:\/\//i.test(item?.url ?? '')) continue
+    let url
+    try { url = new URL(item.url) } catch { continue }
+    if (url.username || url.password || list.some((s) => s.url === url.href)) continue
+    list.push({ url: url.href, title: item.title })
+    if (list.length === 8) break
+  }
   if (!list.length) return ''
   return `<div class="sources">${list
     .map((s) => `<a class="src" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer nofollow">${esc(s.title || host(s.url))}</a>`)
@@ -760,7 +846,7 @@ function renderThread({ resetScroll = true } = {}) {
     for (const m of msgs) inner.append(messageNode(m))
   }
   updateRegenerateButtons()
-  if (S.brief && S.current === 'main') inner.prepend(briefCard(S.brief))
+  if (S.brief && S.current === 'main') inner.append(briefCard(S.brief))
   if (!S.followOutput) thread.scrollTop = scrollTop
   scrollBottom(false)
 }
@@ -773,19 +859,15 @@ function updateRegenerateButtons() {
 function heroNode() {
   const el = document.createElement('div')
   el.className = 'hero'
-  const main = S.current === 'main'
-  el.innerHTML = `<img src="/logo.svg" width="42" height="42" alt="" />
-    <h3>${main ? '{{msg:whatWouldYouLikeToWorkOn}}' : '{{msg:startWithAnIdea}}'}</h3>
-    <p>${
-      main
-        ? '{{msg:captureAThoughtOrganizeATaskOr}}'
-        : '{{msg:writeDownWhatYouHaveSoFar}}'
-    }</p>
-    <div class="suggestions">
-      ${['{{msg:helpMeOrganizeTodaySTasks}}', '{{msg:turnThisIdeaIntoANextStep}}', '{{msg:helpMeDraftAMessage}}', '{{msg:helpMeThinkThroughAProblem}}']
-        .map((t) => `<button class="sug" data-action="sug">${esc(t)}</button>`)
-        .join('')}
-    </div><p class="suggestion-hint">{{html:chooseAStartingPointAndEditIt}}</p>`
+  // A family of curves shares the same two endpoints, like the wake of a sound.
+  const waves = Array.from({ length: 14 }, (_, i) => {
+    const t = i / 13
+    return `<path d="M2 49 C40 ${53 - t * 16} 44 ${-32 + t * 104} 86 ${26 + t * 42} S141 ${96 - t * 118} 178 ${51 - t * 24} S220 ${40 + t * 19} 244 49"/>`
+  })
+  el.innerHTML = `<svg class="echo-wave" viewBox="0 0 246 92" aria-hidden="true">
+    <defs><linearGradient id="waveInk"><stop stop-color="currentColor" stop-opacity=".13"/><stop offset=".32" stop-color="currentColor"/><stop offset=".7" stop-color="currentColor" stop-opacity=".85"/><stop offset="1" stop-color="currentColor" stop-opacity=".13"/></linearGradient></defs>
+    <g fill="none" stroke="url(#waveInk)" stroke-width="1.35">${waves.join('')}</g>
+    </svg><h3>{{html:greeting}}</h3>`
   return el
 }
 
@@ -838,7 +920,7 @@ function updateComposer() {
   const draw = $('[data-action="draw"]')
   draw.hidden = cfg.media?.imageOutput === false || !cfg.defaultImageModel
   draw.disabled = !cfg.upstreamConfigured || busy || Boolean(S.drawing)
-  draw.textContent = drawing ? '{{msg:drawing}}' : '{{msg:draw}}'
+  $('[data-action="draw"] span').textContent = drawing ? '{{msg:drawing}}' : '{{msg:draw}}'
   $('#connectionNotice').hidden = ready
   $('#connectionText').textContent = cfg.upstreamConfigured ? '{{msg:chooseADefaultModelInSetupYour}}' : '{{msg:connectYourModelToStartYouCan}}'
   $('#composerHint').textContent = matchMedia('(pointer: coarse)').matches
@@ -846,11 +928,12 @@ function updateComposer() {
     : '{{msg:enterToSendShiftEnterForA}}'
   const draftState = S.uploading ? '{{msg:processingImage}}' : text || S.att.length
     ? `{{msg:draftSaved}}${S.att.length ? ' {{msg:imagesStayHereUntilThisPageCloses}}' : ''}` : ''
+  $('#composerState').classList.toggle('quiet', !S.uploading && !S.att.length)
   if ($('#composerState').textContent !== draftState) $('#composerState').textContent = draftState
   const status = $('#replyStatus')
-  status.hidden = !S.stream && !drawing && !S.selecting
+  status.hidden = !S.stream && !drawing && !S.selecting && !POLISH.running
   const replyState = S.selecting ? '{{msg:openingChat}}' : drawing ? '{{msg:generatingAnImageItWillBeSaved}}'
-    : S.stream ? S.stream.status ?? '{{msg:echoIsPreparingAReply}}' : ''
+    : S.stream ? S.stream.status ?? '{{msg:echoIsPreparingAReply}}' : POLISH.running ? '{{msg:refining}}' : ''
   if (status.textContent !== replyState) status.textContent = replyState
   $('#thread').setAttribute('aria-busy', String(Boolean(S.stream || S.selecting)))
 }
@@ -997,12 +1080,13 @@ function closeWizard() {
 function renderWizard() {
   const el = $('#wizard')
   const step = W.step
+  el.setAttribute('aria-labelledby', 'wTitle')
   const card = document.createElement('div')
   card.className = 'wizard-card'
   card.innerHTML = `
     <div class="wizard-steps">${STEPS.map((_, i) => `<i class="${i <= step ? 'on' : ''}"></i>`).join('')}</div>
     ${step === 0 ? languageSelector() : ''}
-    <h2>${esc(STEPS[step])}</h2>
+    <h2 id="wTitle">${esc(STEPS[step])}</h2>
     <p class="sub">${['{{msg:step1ConnectYourModelProviderThe}}',
       '{{msg:step2ChooseTheDefaultModelFor}}',
       '{{msg:step3ChooseWhatEchoRemembersAnd}}',
@@ -1028,19 +1112,24 @@ function renderWizard() {
   if (step === 4) body.innerHTML = stepPermissions()
   if (step === 5) body.innerHTML = stepDone()
   bindWizard()
-  $('input, select, button', body)?.focus()
+  const first = $('input:checked, input:not([type="radio"]), select, button, summary', body)
+  ;(first ?? $('[data-w="next"]', el))?.focus()
+}
+
+function keyPlaceholder() {
+  return W.catalog?.onboarding?.hasKey && W.baseUrl === W.catalog.onboarding.baseUrl
+    ? '{{msg:leaveBlankToKeepTheCurrentKey}}' : '{{msg:enterTheKeyForThisEndpoint}}'
 }
 
 function stepEndpoint() {
   const preset = W.catalog.upstream.find((p) => p.baseUrl === W.baseUrl)?.baseUrl ?? ''
   const presets = W.catalog.upstream.map((p) => `<option value="${esc(p.baseUrl)}" ${p.baseUrl === preset ? 'selected' : ''}>${esc(p.label)}${p.baseUrl ? '' : '{{msg:wordSpace}}{{msg:enterManually}}'}</option>`).join('')
-  const savedKey = W.catalog.onboarding.hasKey && W.baseUrl === W.catalog.onboarding.baseUrl
   return `
     <div class="field"><label for="wPreset">{{html:providerPreset}}</label><select id="wPreset">${presets}</select></div>
     <div class="field"><label for="wBase">{{html:endpointBaseUrlOpenaiCompatibleUsuallyEnding}}</label>
       <input type="text" id="wBase" placeholder="https://your-endpoint/v1" value="${esc(W.baseUrl)}" /></div>
     <div class="field"><label for="wKey">{{html:apiKeyStoredLocally}}</label>
-      <input type="password" id="wKey" placeholder="${savedKey ? '{{msg:leaveBlankToKeepTheCurrentKey}}' : '{{msg:enterTheKeyForThisEndpoint}}'}" value="${esc(W.apiKey)}" /></div>
+      <input type="password" id="wKey" placeholder="${keyPlaceholder()}" value="${esc(W.apiKey)}" /></div>
     <div class="row">
       <button class="btn small" data-w="test">{{html:testConnectionAndListModels}}</button>
       <span class="muted small" role="status" id="wTestOut">${W.test ? (W.test.ok ? `{{msg:found}} ${W.test.count} {{msg:modelIds}}` : `✗ ${esc(W.test.error ?? '')}`) : '{{msg:youCanContinueWithAKnownModel}}'}</span>
@@ -1052,11 +1141,13 @@ function stepModels() {
     <div class="field"><label for="wModel">{{html:defaultModelChooseOrEnterAnId}}</label>
       <input type="text" id="wModel" list="wModels" required placeholder="{{html:forExampleGpt4oMiniOrQwen}}" value="${esc(W.defaultModel)}" />
       <datalist id="wModels">${W.models.map((m) => `<option value="${esc(m)}"></option>`).join('')}</datalist></div>
-    <div class="field"><label>{{html:backgroundModelForTitlesMemoryExtractionAnd}}</label>
-      <input type="text" id="wUtility" placeholder="{{html:leaveBlankToUseTheDefaultModel}}" value="${esc(W.utilityModel)}" /></div>
-    <div class="field"><label>{{html:imageGenerationModelOptional}}</label>
-      <input type="text" id="wImage" placeholder="{{html:forExampleWan27ImageOrGpt}}" value="${esc(W.imageModel)}" /></div>
-    <p class="muted small">{{html:youCanChangeTheseSettingsLaterAnd}}</p>`
+    <details class="option-group"><summary>{{html:optionalModels}}</summary>
+      <div class="field"><label for="wUtility">{{html:backgroundModelForTitlesMemoryExtractionAnd}}</label>
+        <input type="text" id="wUtility" placeholder="{{html:leaveBlankToUseTheDefaultModel}}" value="${esc(W.utilityModel)}" /></div>
+      <div class="field"><label for="wImage">{{html:imageGenerationModelOptional}}</label>
+        <input type="text" id="wImage" placeholder="{{html:forExampleWan27ImageOrGpt}}" value="${esc(W.imageModel)}" /></div>
+      <p class="muted small">{{html:youCanChangeTheseSettingsLaterAnd}}</p>
+    </details>`
 }
 
 function stepProfile() {
@@ -1077,11 +1168,11 @@ function providerRows(order, providerCfg, keys) {
       const idx = (order ?? []).indexOf(p.id)
       const conf = providerCfg?.[p.id] ?? {}
       let extra = ''
-      if (p.id === 'searxng') extra = `<input type="text" data-pcfg="searxng" placeholder="{{html:httpsYourSearxngInstanceRootUrl}}" value="${esc(conf.endpoint ?? '')}" style="margin-top:6px" />`
-      if (p.id === 'custom') extra = `<input type="text" data-pcfg="custom" placeholder="https://your-search-api/endpoint" value="${esc(conf.endpoint ?? '')}" style="margin-top:6px" />`
-      if (p.needsKey) extra = `<input type="password" data-pkey="${p.envVar}" placeholder="${esc(p.envVar)}{{msg:wordSpace}}{{msg:savedToTheLocalEchoEnvFile}}" value="${esc(keys?.[p.envVar] ?? '')}" style="margin-top:6px" />`
+      if (p.id === 'searxng') extra = `<input type="text" data-pcfg="searxng" aria-label="${esc(p.label)} URL" placeholder="{{html:httpsYourSearxngInstanceRootUrl}}" value="${esc(conf.endpoint ?? '')}" style="margin-top:6px" />`
+      if (p.id === 'custom') extra = `<input type="text" data-pcfg="custom" aria-label="${esc(p.label)} URL" placeholder="https://your-search-api/endpoint" value="${esc(conf.endpoint ?? '')}" style="margin-top:6px" />`
+      if (p.needsKey) extra = `<input type="password" data-pkey="${esc(p.envVar)}" aria-label="${esc(p.label)} {{html:apiKeyStoredLocally}}" placeholder="${esc(p.envVar)}{{msg:wordSpace}}{{msg:savedToTheLocalEchoEnvFile}}" value="${esc(keys?.[p.envVar] ?? '')}" style="margin-top:6px" />`
       return `<div class="chain-row">
-        <input type="checkbox" data-order="${p.id}" ${idx >= 0 ? 'checked' : ''} />
+        <input type="checkbox" data-order="${esc(p.id)}" aria-label="${esc(p.label)}" ${idx >= 0 ? 'checked' : ''} />
         <span class="idx">${idx >= 0 ? idx + 1 : '·'}</span>
         <span style="flex:1">
           <b>${esc(p.label)}</b>
@@ -1098,39 +1189,50 @@ function wizardChainRows() {
   return providerRows(c?.search?.order ?? ['scrape', 'gateway'], c?.search?.providers ?? {}, {})
 }
 
+function wizardSearchOrder() {
+  return W.order.length ? W.order.map((id) => W.catalog.search.find((p) => p.id === id)?.label ?? id).join(' → ') : '{{msg:webSearchOff}}'
+}
+
 function stepSearch() {
   return `
-    <p class="muted small" style="margin-top:0">{{html:selectedProvidersAreTriedInOrderIf}}</p>
-    <div class="chain">${providerRows(W.order, W.providerCfg, W.keys)}</div>`
+    <p id="wSearchOrder" role="status">${esc(wizardSearchOrder())}</p>
+    <details class="option-group"><summary>{{html:chooseSearchProviders}}</summary>
+      <p class="muted small">{{html:selectedProvidersAreTriedInOrderIf}}</p>
+      <div class="chain">${providerRows(W.order, W.providerCfg, W.keys)}</div>
+    </details>`
 }
 
 function stepPermissions() {
   const p = W.perms
-  if (!p) return '<p class="muted small">{{html:checking}}</p>'
+  if (!p) return '<p role="alert">{{html:couldNotLoadPermissions}}</p>'
   const row = (ok, text) => `<div class="chain-row"><span class="idx">${ok ? '✓' : '!'}</span><span style="flex:1">${text}</span></div>`
+  const bind = S.boot?.config?.listener?.bind
+  const access = p.lanUrl || bind === 'all' ? '{{msg:accessOnTheSameNetwork}}' : bind === 'local' ? '{{msg:thisMacOnly}}' : p.bind
   return `
     ${row(true, '{{msg:modelSettingsAreReadyChooseFinishTo}}')}
-    ${row(p.runningUnderLaunchd, p.runningUnderLaunchd ? '{{msg:runningWithLaunchdAtLoginAndAfter}}' : '{{msg:startedManuallyRunInstallShToEnable}}')}
-    ${row(p.tools.swiftc, p.tools.swiftc ? '{{msg:swiftcIsAvailableToBuildTheMenu}}' : '{{msg:installTheSwiftCompilerWithXcodeSelect}}')}
-    ${row(true, `{{msg:listeningOn}}${esc(p.bind)} :${p.port}${p.lanUrl ? ` {{msg:sameNetwork}} ${esc(p.lanUrl)}` : ''}`)}
+    ${row(true, esc(access))}
     ${row(p.authRequired, p.authRequired ? '{{msg:passwordProtectionIsOn}}' : '{{msg:passwordProtectionIsOff}}')}
-    <div class="field" style="margin-top:12px"><label>{{html:screenRecordingPermissionForScreenAwareness}}</label>
-      <div class="row"><button class="btn small" data-w="perm-test">{{html:testPermission}}</button>
-      <span class="muted small" id="wPermOut">${W.permTest ? (W.permTest.granted ? '{{msg:screenRecordingPermissionGranted}}' : `✗ ${esc(W.permTest.hint)}`) : '{{msg:untested}}'}</span></div>
+    <div class="field" style="margin-top:12px"><label for="wPermTest">{{html:screenRecordingPermissionForScreenAwareness}}</label>
+      <div class="row"><button class="btn small" id="wPermTest" data-w="perm-test">{{html:testPermission}}</button>
+      <span class="muted small" id="wPermOut" role="status">${esc(W.permTest ?? '{{msg:untested}}')}</span></div>
     </div>
     ${p.canSetInitialPassword ? `<div class="field"><label for="wPass">{{html:setAPasswordAndRequireSignIn}}</label>
       <input type="password" id="wPass" minlength="6" autocomplete="new-password" placeholder="{{html:atLeast6Characters}}" value="${esc(W.password)}" /></div>` : '<p class="muted small">{{html:manageYourPasswordInSettingsAccessOn}}</p>'}
-    <p class="muted small">{{html:seeDocsPermissionsMdForDetailsAnd}}</p>`
+    <details class="option-group"><summary>{{html:macSetupDetails}}</summary>
+      ${row(p.runningUnderLaunchd, p.runningUnderLaunchd ? '{{msg:runningWithLaunchdAtLoginAndAfter}}' : '{{msg:startedManuallyRunInstallShToEnable}}')}
+      ${row(p.tools.swiftc, p.tools.swiftc ? '{{msg:swiftcIsAvailableToBuildTheMenu}}' : '{{msg:installTheSwiftCompilerWithXcodeSelect}}')}
+      ${row(true, `{{msg:listeningOn}}${esc(p.bind)} :${p.port}${p.lanUrl ? ` {{msg:sameNetwork}} ${esc(p.lanUrl)}` : ''}`)}
+      <p class="muted small">{{html:seeDocsPermissionsMdForDetailsAnd}}</p>
+    </details>`
 }
 
 function stepDone() {
-  const searchText = W.order.length ? W.order.map((id) => W.catalog.search.find((p) => p.id === id)?.label ?? id).join(' → ') : '{{msg:webSearchOff}}'
   return `
     <div class="chain">
       <div class="chain-row"><span class="idx">1</span><span style="flex:1">{{html:endpoint2}}<b>${esc(W.baseUrl || '{{msg:useEnvironmentVariable}}')}</b></span></div>
       <div class="chain-row"><span class="idx">2</span><span style="flex:1">{{html:defaultModel}}<b>${esc(W.defaultModel || '{{msg:noneSelected}}')}</b>${W.utilityModel ? ` {{msg:background}}${esc(W.utilityModel)}` : ''}${W.imageModel ? ` {{msg:images2}}${esc(W.imageModel)}` : ''}</span></div>
       <div class="chain-row"><span class="idx">3</span><span style="flex:1">{{html:memoryProfile}}<b>${esc(W.catalog.profiles[W.profile]?.label ?? W.profile)}</b></span></div>
-      <div class="chain-row"><span class="idx">4</span><span style="flex:1">{{html:searchProviders}}<b>${esc(searchText)}</b></span></div>
+      <div class="chain-row"><span class="idx">4</span><span style="flex:1">{{html:searchProviders}}<b>${esc(wizardSearchOrder())}</b></span></div>
     </div>
     <p class="muted small" style="margin-top:12px">{{html:chooseFinishToSaveYourCredentialsTo}}</p>`
 }
@@ -1143,6 +1245,8 @@ function bindWizard() {
     W.baseUrl = baseUrl
     W.test = null
     W.apiKey = $('#wKey').value = ''
+    $('#wKey').placeholder = keyPlaceholder()
+    $('#wPreset').value = W.catalog?.upstream?.find((p) => p.baseUrl === baseUrl)?.baseUrl ?? ''
     W.models = []
     W.discovered = false
     W.defaultModel = W.utilityModel = W.imageModel = ''
@@ -1171,9 +1275,15 @@ function bindWizard() {
         return renderWizard()
       }
       if (act === 'perm-test') {
-        $('#wPermOut').textContent = '{{msg:testingMacosMayRequestPermission}}'
-        W.permTest = await api('permissions/screen-test', { method: 'POST', body: {} })
-        return renderWizard()
+        const output = $('#wPermOut')
+        output.textContent = '{{msg:testingMacosMayRequestPermission}}'
+        btn.disabled = true
+        const result = await api('permissions/screen-test', { method: 'POST', body: {} }).catch((err) => ({ hint: err.message }))
+        btn.disabled = false
+        if (output !== $('#wPermOut')) return
+        W.permTest = result.granted ? '{{msg:screenRecordingPermissionGranted}}' : `✗ ${result.hint}`
+        output.textContent = W.permTest
+        return
       }
       if (act === 'next') {
         // Collect this step before moving on.
@@ -1245,7 +1355,8 @@ function bindWizard() {
       renderWizard()
     }),
   )
-  el.querySelectorAll('[data-order]').forEach((cb) =>
+  const providers = el.querySelectorAll('[data-order]')
+  providers.forEach((cb) =>
     cb.addEventListener('change', () => {
       el.querySelectorAll('[data-pcfg]').forEach((i) => (W.providerCfg[i.dataset.pcfg] = { endpoint: i.value.trim() }))
       el.querySelectorAll('[data-pkey]').forEach((i) => (W.keys[i.dataset.pkey] = i.value.trim()))
@@ -1254,7 +1365,11 @@ function bindWizard() {
       if (cb.checked) set.add(id)
       else set.delete(id)
       W.order = [...set]
-      renderWizard()
+      $('#wSearchOrder').textContent = wizardSearchOrder()
+      for (const box of providers) {
+        const order = W.order.indexOf(box.dataset.order)
+        box.nextElementSibling.textContent = order < 0 ? '·' : order + 1
+      }
     }),
   )
 }
@@ -1274,10 +1389,7 @@ async function runPolish({ mode } = {}) {
     localStorage.setItem('echo.polishMode', mode)
   }
   POLISH.running = true
-  const btn = $('#polishBtn')
-  const original = btn.textContent
-  btn.textContent = '{{msg:refining}}'
-  btn.disabled = true
+  updateComposer()
   const conversationId = S.current
   try {
     const r = await api('polish', { method: 'POST', body: { text, mode: POLISH.mode, conversationId } })
@@ -1289,7 +1401,6 @@ async function runPolish({ mode } = {}) {
     toast(`{{msg:couldNotRefine}}${err.message}`, true)
   } finally {
     POLISH.running = false
-    btn.textContent = original
     updateComposer()
   }
 }
@@ -1378,6 +1489,7 @@ async function startStream({ userText, regenerate = false, editId }) {
     if (last) superseded.push(last)
   }
   const inner = $('#threadInner')
+  if (S.current === 'main') clearBrief()
   $('.hero', inner)?.remove()
   const outgoing = regenerate || editId ? [] : S.att.slice()
   if (outgoing.length) {
@@ -1391,7 +1503,7 @@ async function startStream({ userText, regenerate = false, editId }) {
     inner.append(userNode)
     scrollBottom(true)
   }
-  const node = messageNode({ id: uid(), role: 'assistant', content: '', createdAt: new Date().toISOString(), model: $('#modelSelect').value })
+  const node = messageNode({ id: uid(), role: 'assistant', content: '', createdAt: new Date().toISOString() })
   inner.append(node)
   updateRegenerateButtons()
   const contentEl = $('.content', node)
@@ -1500,7 +1612,6 @@ async function startStream({ userText, regenerate = false, editId }) {
         st.status = '{{msg:echoIsThinking}}'
         updateComposer()
         st.reasoning += d.text
-        openReasoning()
         break
       case 'delta':
         st.phase = '{{msg:preparingReply}}'
@@ -1513,20 +1624,17 @@ async function startStream({ userText, regenerate = false, editId }) {
         break
       case 'run_start':
         st.runId = d.runId
-        if (!$('.run-link', node)) $('.meta', node).insertAdjacentHTML('afterend', `<button class="btn small run-link" data-action="view-run" data-id="${esc(d.runId)}">{{html:viewRun}}</button>`)
         break
       case 'tool_call':
         st.status = `{{msg:inProgress}}${d.label ?? d.name}…`
         updateComposer()
         if (!stepsHost.tools.some((tool) => tool.id === d.id)) stepsHost.tools.push({ id: d.id, name: d.name, label: d.label, args: d.args, status: 'running' })
         else Object.assign(stepsHost.tools.find((tool) => tool.id === d.id), { name: d.name, label: d.label, args: d.args })
-        renderStepsInto(stepsHost.tools)
         break
       case 'tool_start': {
         const tool = stepsHost.tools.find((item) => item.id === d.id)
         if (tool) tool.status = 'running'
         else stepsHost.tools.push({ id: d.id, name: d.name, status: 'running' })
-        renderStepsInto(stepsHost.tools)
         break
       }
       case 'tool_approval': {
@@ -1543,7 +1651,6 @@ async function startStream({ userText, regenerate = false, editId }) {
         if (!$$('[data-approval-id]', approvals).some((card) => card.dataset.approvalId === d.approval.id)) {
           approvals.insertAdjacentHTML('beforeend', approvalHtml(d.runId, { ...tool, ...d, args: d.approval.args ?? tool?.args }))
         }
-        renderStepsInto(stepsHost.tools)
         scrollBottom(false)
         break
       }
@@ -1557,7 +1664,6 @@ async function startStream({ userText, regenerate = false, editId }) {
           st.status = '{{msg:runningTool}}'
           updateComposer()
         }
-        renderStepsInto(stepsHost.tools)
         break
       }
       case 'tool_result': {
@@ -1573,7 +1679,6 @@ async function startStream({ userText, regenerate = false, editId }) {
           if (t.approval?.id) settleApproval(t.approval.id, t.status)
         }
         $$('[data-approval-id]', node).filter((card) => card.dataset.callId === d.id).forEach((card) => settleApproval(card.dataset.approvalId, t?.status ?? 'completed'))
-        renderStepsInto(stepsHost.tools)
         break
       }
       case 'run_complete':
@@ -1611,28 +1716,6 @@ async function startStream({ userText, regenerate = false, editId }) {
     if (st.runId && (stepsHost.tools.length || st.runStatus && st.runStatus !== 'completed')) updateRunFeedback(node, { id: st.runId, status: st.runStatus ?? 'running', steps: stepsHost.tools, phase: st.phase, error: st.error })
   }
 
-  function openReasoning() {
-    if ($('details.reasoning', node)) return
-    const el = document.createElement('details')
-    el.className = 'fold reasoning'
-    el.open = true
-    el.innerHTML = `<summary>{{html:thinking2}}</summary><div class="fold-body"></div>`
-    node.querySelector('.meta').after(el)
-  }
-
-  function renderStepsInto(tools) {
-    let fold = $('details.steps-fold', node)
-    if (!fold) {
-      fold = document.createElement('details')
-      fold.className = 'fold steps-fold'
-      fold.open = true
-      const anchor = $('details.reasoning', node) ?? $('.meta', node)
-      anchor.after(fold)
-    }
-    fold.innerHTML = renderSteps(tools.map((tool) => ({ ...tool, result: tool.result ?? tool.output }))).replace(/^<details[^>]*>|<\/details>$/g, '')
-    scrollBottom(false)
-  }
-
   async function finishStream(st) {
     st.finished = true
     const d = st.done
@@ -1642,16 +1725,9 @@ async function startStream({ userText, regenerate = false, editId }) {
     if (!d && !st.error && !st.ctrl.signal.aborted) st.error = '{{msg:connectionLostTheReplyMayBeIncomplete2}}'
     st.contentEl.innerHTML = md(finalText) + (st.error ? `<div class="err" role="alert">${esc(st.error)}</div>` : '')
     if (!finalText.trim() && !st.error) st.contentEl.innerHTML = `<p class="muted">${confirmedCancelled ? '{{msg:generationStopped}}' : st.ctrl.signal.aborted ? '{{msg:connectionLostCheckTheRunRecordFor}}' : '{{msg:noContent}}'}</p>`
-    if (st.reasoning) {
-      const el = $('details.reasoning', node)
-      if (el) {
-        el.open = false
-        el.querySelector('summary').textContent = `{{msg:reasoning}} ${st.reasoning.length} {{msg:characters}}`
-        $('.fold-body', el).textContent = st.reasoning
-      }
-    }
-    const sources = d?.sources?.length ? d.sources : st.sources
-    renderTail(node, { ...(message ?? {}), usage: d?.usage ?? message?.usage, sources, searchMode: st.searchMode, aborted: confirmedCancelled })
+    const sources = message?.sources ?? (d?.sources?.length ? d.sources : st.sources)
+    renderTail(node, { runId: st.runId, runStatus: st.runStatus, reasoning: st.reasoning, tools: stepsHost.tools, ...message,
+      usage: d?.usage ?? message?.usage, sources, searchMode: st.searchMode, aborted: confirmedCancelled })
     if (st.runId && (stepsHost.tools.length || st.error || d?.aborted || st.ctrl.signal.aborted)) {
       // A closed connection is not proof that a tool stopped on the server.
       const status = message?.runStatus ?? st.runStatus ?? (d?.aborted ? 'cancelled' : d ? messageRun(message ?? {}).status : st.stopRequested ? 'stop_requested' : 'interrupted')
@@ -1672,7 +1748,7 @@ async function startStream({ userText, regenerate = false, editId }) {
 function setBusy(busy) {
   $('#stopBtn').hidden = !busy
   $('#sendBtn').disabled = busy
-  $('#sendBtn').textContent = busy ? '{{msg:generating}}' : '{{msg:send}}'
+  $('#sendBtn').hidden = busy
   document.body.classList.toggle('busy', busy)
   updateComposer()
 }
@@ -1727,8 +1803,8 @@ function updateWorkspaceBadge() {
   const badge = $('#workspaceBadge')
   if (!badge) return
   const config = S.boot?.config?.harness ?? WORKSPACE.config ?? {}
-  badge.textContent = config.enabled ? `{{msg:workspace2}} ${config.allowShell ? '{{msg:commands}}' : config.allowWrites ? '{{msg:readAndWrite}}' : '{{msg:readOnly}}'}` : '{{msg:workspaceOff}}'
-  badge.classList.toggle('on', Boolean(config.enabled))
+  badge.hidden = !config.enabled
+  badge.textContent = config.allowShell ? '{{msg:commands}}' : config.allowWrites ? '{{msg:readAndWrite}}' : '{{msg:readOnly}}'
   badge.title = config.enabled ? `${config.workspaceRoot || '{{msg:workspace}}'} {{msg:viewPermissionsAndRunHistory}}` : '{{msg:setWorkspacePermissionsAndReviewRuns}}'
 }
 
@@ -1801,14 +1877,19 @@ async function renderWorkspacePanel() {
       <label class="switch" for="workspaceWrites">{{html:allowFileEdits}}<input id="workspaceWrites" name="allowWrites" type="checkbox" ${config.allowWrites ? 'checked' : ''} /></label>
       <label class="switch" for="workspaceShell">{{html:allowCommandRequests}}<input id="workspaceShell" name="allowShell" type="checkbox" ${config.allowShell ? 'checked' : ''} /></label>
       <p class="muted small">{{html:fileToolsStayWithinThisDirectoryEnabling}}</p>
+      <details class="option-group"><summary>{{html:workspaceLimits}}</summary>
       <div class="workspace-limits"><div class="field"><label for="workspaceRounds">{{html:maximumToolRounds}}</label><input id="workspaceRounds" name="maxToolRounds" type="number" min="1" max="24" value="${esc(config.maxToolRounds ?? 12)}" required /></div>
-      <div class="field"><label for="workspaceTimeout">{{html:commandTimeoutSeconds}}</label><input id="workspaceTimeout" name="timeout" type="number" min="1" max="120" value="${esc((config.shellTimeoutMs ?? 60000) / 1000)}" required /></div></div>
+      <div class="field"><label for="workspaceTimeout">{{html:commandTimeoutSeconds}}</label><input id="workspaceTimeout" name="timeout" type="number" min="1" max="120" value="${esc((config.shellTimeoutMs ?? 60000) / 1000)}" required /></div></div></details>
       <button class="btn small primary" type="submit">{{html:saveWorkspacePermissions}}</button>
     </fieldset><p id="workspaceStatus" class="small" role="status"></p></form></section>
     <section class="sect"><div class="row"><h3>{{html:runsInThisChat}}</h3><button class="btn small right" data-action="refresh-runs" ${!WORKSPACE.local ? 'disabled' : ''}>{{html:refresh}}</button></div>
       <p class="muted small">{{html:viewingARecordDoesNotRerunIts}}</p>
       <div id="runList" class="list"></div><p id="runListStatus" class="small" role="status"></p>
     </section><section id="runInspector" class="run-inspector" tabindex="-1" aria-label="{{html:runDetails}}"></section>`
+  $('#workspaceForm')?.addEventListener('invalid', (e) => {
+    const group = e.target.closest('details')
+    if (group) group.open = true
+  }, true)
   if (!WORKSPACE.local) {
     $('#runList').innerHTML = '<p class="muted small">{{html:runRecordsAndOutputsAreAvailableOn}}</p>'
     return
@@ -1904,7 +1985,7 @@ async function refreshRuns({ force = false } = {}) {
     if (WORKSPACE.conversationId !== conversationId) { WORKSPACE.selected = null; WORKSPACE.conversationId = conversationId }
     if (force || list.dataset.key !== key) {
       const focusedId = document.activeElement?.closest('[data-action="view-run"]')?.dataset.id
-      list.innerHTML = runs.map((run) => `<button class="run-row" data-action="view-run" data-id="${esc(run.id)}" aria-pressed="${WORKSPACE.selected === run.id}"><span>${esc(fmtTime(run.startedAt))} · ${esc(RUN_STATUS[run.status] ?? run.status)}</span><span class="muted small">${Array.isArray(run.steps) ? run.steps.length : run.stepCount ?? 0} {{msg:steps}}${run.workspaceRoot ? ` · ${esc(run.workspaceRoot)}` : ''}</span></button>`).join('') || '<p class="muted small">{{html:noRunsYetEnableTheWorkspaceAnd}}</p>'
+      list.innerHTML = runs.map((run) => `<button class="run-row" data-action="view-run" data-id="${esc(run.id)}" aria-pressed="${WORKSPACE.selected === run.id}"><span>${esc(fmtTime(run.startedAt))} · ${esc(RUN_STATUS[run.status] ?? run.status)}</span><span class="muted small">${stepCount(Array.isArray(run.steps) ? run.steps.length : run.stepCount ?? 0)}${run.workspaceRoot ? ` · ${esc(run.workspaceRoot)}` : ''}</span></button>`).join('') || '<p class="muted small">{{html:noRunsYetEnableTheWorkspaceAnd}}</p>'
       list.dataset.key = key
       if (focusedId) $$('[data-action="view-run"]', list).find((button) => button.dataset.id === focusedId)?.focus()
     }
@@ -1990,34 +2071,47 @@ function toggleSidebar() {
   }
 }
 
+async function reviewMemory() {
+  toast('{{msg:reviewingMemory}}')
+  const r = await api('dream', { method: 'POST', body: {} })
+  toast(r.result?.ok ? `{{msg:memoryReviewComplete}}${r.result.summary?.join('{{msg:listClause}}') ?? ''}` : `{{msg:memoryReviewFailed}}${r.result?.error ?? ''}`, !r.result?.ok)
+  await boot({ keep: true })
+  if (!$('#panelMemory').hidden) await renderMemoryPanel()
+}
+
 async function renderMemoryPanel() {
   const [mem, dream, forgetting, screen] = await Promise.all([api('memory'), api('dream'), api('memory/forgetting'), api('screen')])
   const panel = $('#panelMemory')
-  if (!$('#memoryContents', panel)) panel.innerHTML = `<details id="relationshipSection" class="fold relationship-section"><summary>{{html:interactionPreferences}} <span class="muted small">{{html:howEchoResponds}}</span></summary><div id="relationshipBody" class="fold-body"><p class="muted small" role="status">{{html:expandToLoad}}</p></div></details><div id="memoryContents" class="memory-contents"></div>`
+  if (!$('#memoryContents', panel)) panel.innerHTML = `<div id="memoryContents" class="memory-contents"></div><details id="relationshipSection" class="fold relationship-section"><summary>{{html:interactionPreferences}} <span class="muted small">{{html:howEchoResponds}}</span></summary><div id="relationshipBody" class="fold-body"><p class="muted small" role="status">{{html:expandToLoad}}</p></div></details>`
   const el = $('#memoryContents', panel)
   const f = mem.stats.forgetting ?? {}
   el.innerHTML = `
-    <div class="stat-row">
-      <div class="stat"><b>${mem.stats.observations}</b><span>{{html:activeFacts}}</span></div>
-      <div class="stat"><b>${f.avgStrength ?? 0}</b><span>{{html:averageStrength}}</span></div>
-      <div class="stat"><b>${f.faded ?? 0}</b><span>{{html:faded2}}</span></div>
-      <div class="stat"><b>${f.fadingSoon ?? 0}</b><span>{{html:nearFading}}</span></div>
-    </div>
-    <p class="muted small">{{html:memoryStrengthCombinesImportanceUseAndAge}}</p>
-
     ${screen.screen.enabled ? screenBlock(screen) : ''}
 
     <div class="sect">
-      <h4>{{html:coreMemoryMemoryMd}} <span class="muted">{{html:includedInEachChat}}</span></h4>
-      <textarea id="coreEdit" class="core-editor">${esc(mem.core)}</textarea>
-      <div class="row" style="margin-top:8px">
-        <button class="btn small primary" data-action="save-core">{{html:save}}</button>
-        <button class="btn small" data-action="dream-now">{{html:reviewMemoryNow}}</button>
-        <span class="muted small">{{html:lastReview}}${dream.last ? ago(dream.last) : '{{msg:neverRun}}'}</span>
+      <h3 class="agency-title">{{html:savedFacts}}</h3>
+      <div class="filter" style="margin:10px 0" ${mem.observations.length ? '' : 'hidden'}><svg viewBox="0 0 24 24" class="i"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
+        <input id="memFilter" aria-label="{{html:filterFacts}}" type="search" placeholder="{{html:filterFacts}}" /></div>
+      <div class="list" id="memList">${mem.observations.map(obsHtml).join('') || '<div class="muted small">{{html:noFactsYetAskEchoToRemember}}</div>'}</div>
+      <div class="row" style="margin-top:10px">
+        <input id="newMem" aria-label="{{html:addAFactManually}}" type="text" placeholder="{{html:addAFactManually}}" style="flex:1;border:1px solid var(--border-strong);border-radius:9px;padding:8px 10px;background:var(--panel-2)" />
+        <button class="btn small primary" data-action="add-mem">{{html:add}}</button>
       </div>
     </div>
 
-    <div class="sect">
+    <details class="option-group sect"><summary>{{html:coreMemoryMemoryMd}} <span class="muted small">{{html:includedInEachChat}}</span></summary>
+      <textarea aria-label="{{html:coreMemoryMemoryMd}}" id="coreEdit" class="core-editor">${esc(mem.core)}</textarea>
+      <div class="row" style="margin-top:8px">
+        <button class="btn small primary" data-action="save-core">{{html:save}}</button>
+      </div>
+    </details>
+
+    <div class="row">
+        <button class="btn small" data-action="dream-now">{{html:reviewMemoryNow}}</button>
+        <span class="muted small">{{html:lastReview}}${dream.last ? ago(dream.last) : '{{msg:neverRun}}'}</span>
+    </div>
+
+    <div class="sect" ${dream.loops.length ? '' : 'hidden'}>
       <h4>{{html:followUpItems}}</h4>
       <div class="list">${
         dream.loops.length
@@ -2033,19 +2127,17 @@ async function renderMemoryPanel() {
       }</div>
     </div>
 
-    <div class="sect">
-      <h4>{{html:facts}} <span class="muted small">{{html:recallStrengthensFacts}}</span></h4>
-      <div class="filter" style="margin-bottom:8px"><svg viewBox="0 0 24 24" class="i"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
-        <input id="memFilter" type="search" placeholder="{{html:filterFacts}}" /></div>
-      <div class="list" id="memList">${mem.observations.map(obsHtml).join('') || '<div class="muted small">{{html:noFactsYetAskEchoToRemember}}</div>'}</div>
-      <div class="row" style="margin-top:10px">
-        <input id="newMem" type="text" placeholder="{{html:addAFactManually}}" style="flex:1;border:1px solid var(--border-strong);border-radius:9px;padding:8px 10px;background:var(--panel-2)" />
-        <button class="btn small primary" data-action="add-mem">{{html:add}}</button>
-      </div>
+    <details class="option-group"><summary>{{html:memoryStats}}</summary>
+    <div class="stat-row">
+      <div class="stat"><b>${mem.stats.observations}</b><span>{{html:activeFacts}}</span></div>
+      <div class="stat"><b>${f.avgStrength ?? 0}</b><span>{{html:averageStrength}}</span></div>
+      <div class="stat"><b>${f.faded ?? 0}</b><span>{{html:faded2}}</span></div>
+      <div class="stat"><b>${f.fadingSoon ?? 0}</b><span>{{html:nearFading}}</span></div>
     </div>
+    <p class="muted small">{{html:memoryStrengthCombinesImportanceUseAndAge}}</p></details>
 
     <div class="sect">
-      <h4>{{html:forgottenOrFaded}}${(forgetting.items ?? []).length}{{msg:closeParenthesis}}</h4>
+      <details class="option-group"><summary>{{html:forgottenOrFaded}}${(forgetting.items ?? []).length}{{msg:closeParenthesis}}</summary>
       <p class="muted small">{{html:reviewFactsThatHaveFadedOrBeen}}</p>
       <div class="list">${
         (forgetting.items ?? []).length
@@ -2064,7 +2156,7 @@ async function renderMemoryPanel() {
       <details class="fold" style="margin-top:8px"><summary>{{html:forgettingLog}}</summary>
         <div class="fold-body">${(forgetting.log ?? []).map((b) => `<pre style="white-space:pre-wrap;font:11.5px/1.6 var(--mono)">${esc(b)}</pre>`).join('') || '<span class="muted">{{html:empty2}}</span>'}</div>
       </details>
-      <div class="row" style="margin-top:8px"><button class="btn small" data-action="forget-scan">{{html:previewAForgettingScan}}</button></div>
+      <div class="row" style="margin-top:8px"><button class="btn small" data-action="forget-scan">{{html:previewAForgettingScan}}</button></div></details>
     </div>`
   $('#memFilter')?.addEventListener('input', (e) => {
     const q = e.target.value.trim().toLowerCase()
@@ -2265,7 +2357,9 @@ function obsHtml(o) {
   const strength = o.strength ?? null
   return `<div class="mem-item ${gone ? 'gone' : ''}" data-id="${esc(o.id)}">
     <div class="txt">${o.protected ? '📌 ' : ''}${esc(o.text)}
-      <div class="muted small">${esc(FACT_LABEL[o.kind] ?? o.kind)} {{msg:importance}} ${o.importance}${strength != null ? ` {{msg:strength}} ${strength}` : ''} {{msg:matches}} ${o.hits ?? 1} {{msg:times2}} ${String(o.created_at ?? '').slice(0, 10)}${o.source ? ` · ${esc(o.source)}` : ''}</div>
+      <details class="muted small"><summary>${esc(FACT_LABEL[o.kind] ?? o.kind)} · ${esc(String(o.created_at ?? '').slice(0, 10))}</summary>
+        ${esc(o.source)} {{msg:importance}} ${esc(o.importance)}${strength != null ? ` {{msg:strength}} ${esc(strength)}` : ''} {{msg:matches}} ${esc(o.hits ?? 1)} {{msg:times2}}
+      </details>
     </div>
     ${gone
       ? '<span class="tag">{{html:faded2}}</span>'
@@ -2289,9 +2383,9 @@ function researchSettingsHtml(research = {}) {
   return `<form id="researchSettingsForm" class="research-settings">
     <label class="goal-checkbox"><input type="checkbox" name="enabled" ${research.enabled ? 'checked' : ''} /> {{html:allowReadOnlyBackgroundResearch}}</label>
     <p class="muted small">{{html:analyzeNewChatsFromTheTimeYou}}</p>
+    <p class="muted small">{{html:chatExcerptsAndGoalSourcesMayBe}}</p>
     <details class="research-options"><summary>{{html:sourcesAndDiscovery}}</summary>
       <label class="goal-checkbox"><input type="checkbox" name="discoverChats" ${research.discoverChats !== false ? 'checked' : ''} /> {{html:discoverFollowUpsFromNewChats}}</label>
-      <p class="muted small">{{html:chatExcerptsAndGoalSourcesMayBe}}</p>
       <p class="muted small">{{html:turningOffResearchStopsFutureResearchYour}}</p>
     </details>
     <div class="row"><button class="btn small" type="submit">{{html:saveResearchSettings}}</button><span class="research-form-status small" role="status"></span></div>
@@ -2311,8 +2405,11 @@ function renderResearchStatus(research = {}) {
       holder.dataset.signature = signature
     }
   }
+  const summary = $('#researchSummary')
+  const label = research.enabled ? '{{msg:backgroundResearchOn}}' : '{{msg:backgroundResearchOff}}'
+  if (summary && summary.textContent !== label) summary.textContent = label
   const status = $('#researchStatus')
-  const statusHtml = `<p class="muted small">${research.enabled ? '{{msg:backgroundResearchOn}}' : '{{msg:backgroundResearchOff}}'}${research.lastScanAt ? ` {{msg:lastDiscoveryCheck}} ${esc(agencyTime(research.lastScanAt))}` : ''}</p>
+  const statusHtml = `${research.lastScanAt ? `<p class="muted small">{{html:lastDiscoveryCheck}} ${esc(agencyTime(research.lastScanAt))}</p>` : ''}
     ${research.enabled && research.state === 'unconfigured' ? '<p class="small needs-check">{{html:connectAModelInSettingsToRun}}</p>' : ''}
     ${research.enabled && research.state === 'budget_wait' ? `<p class="muted small">{{html:discoveryChecksReachedThe24HourLimit}}${esc(research.budget?.used ?? 20)}/${esc(research.budget?.limit ?? 20)} {{msg:checks}}${research.budget?.resetsAt ? `{{msg:earliestRetry}} ${esc(agencyTime(research.budget.resetsAt))}` : ''}{{msg:period}}</p>` : ''}
     ${research.lastError ? `<p class="small needs-check">{{html:lastDiscoveryCheckFailed}}${esc(research.lastError)}${research.enabled && research.state === 'retry_wait' && research.nextRetryAt ? ` {{msg:scheduledRetry}} ${esc(agencyTime(research.nextRetryAt))}` : ''}</p>` : ''}
@@ -2554,17 +2651,22 @@ function restoreGoalActionFocus(button) {
 async function renderProactivePanel({ poll = false, force = false } = {}) {
   const el = $('#panelProactive')
   if (!$('#commitmentList', el)) {
-    el.innerHTML = `<section class="sect"><div class="row"><h3 class="agency-title">{{html:reminderPreview}}</h3><button class="btn small right" data-action="preview-reminders">{{html:previewCandidates}}</button></div>
-      <p class="muted small">{{html:previewLocalRankingsReasonsForDeferralAnd}}</p><div id="reminderPreview" aria-live="polite"></div></section>
-      <section class="sect"><h3 class="agency-title">{{html:letEchoResearchANextStep}}</h3><div id="researchSettings"></div><div id="researchStatus"></div></section>
-      <section class="sect"><div class="row"><h3 class="agency-title">{{html:ongoingGoals}}</h3><button class="btn small primary right" data-action="goal-new">{{html:addGoal}}</button></div>
+    el.innerHTML = `<section class="sect"><div class="row"><h3 class="agency-title">{{html:ongoingGoals}}</h3><button class="btn small primary right" data-action="goal-new">{{html:addGoal}}</button></div>
       <p class="muted small">{{html:echoPreparesTheNextStepAndRecords}}</p>
-      <p class="muted small">{{html:preparationLimitPer24HoursTwicePer}}</p>
       <div id="commitmentEditor"></div><p id="commitmentLoadStatus" class="muted small" role="status"></p>
       <p id="commitmentEmpty" class="muted small">{{html:noConfirmedGoalsYetStartFromOne}}</p>
       <div id="commitmentList" class="list"></div></section>
       <section class="sect"><h4>{{html:itemsToConfirm}}</h4><p class="muted small">{{html:memoryReviewInferredTheseFromContextConfirm}}</p><div id="commitmentCandidates" class="list"></div></section>
-      <details class="agency-settings"><summary>{{html:interruptionTimingAndFeedback}}</summary><div id="proactiveOverview"></div></details>`
+      <details class="option-group"><summary id="researchSummary">{{html:letEchoResearchANextStep}}</summary>
+        <div id="researchSettings"></div><div id="researchStatus"></div>
+        <p class="muted small">{{html:preparationLimitPer24HoursTwicePer}}</p>
+      </details>
+      <details class="option-group"><summary>{{html:reminderPreview}}</summary>
+        <p class="muted small">{{html:previewLocalRankingsReasonsForDeferralAnd}}</p>
+        <button class="btn small" data-action="preview-reminders">{{html:previewCandidates}}</button>
+        <div id="reminderPreview" aria-live="polite"></div>
+      </details>
+      <details class="option-group"><summary>{{html:interruptionTimingAndFeedback}}</summary><div id="proactiveOverview"></div></details>`
   }
   if (COMMITMENTS.loading) {
     await COMMITMENTS.pending.catch(() => {})
@@ -2973,14 +3075,25 @@ function renderProactiveOverview(p, dream, agency) {
 
 let settingsRequest = 0
 
+function settingSelector(control) {
+  if (control.id) return '#' + control.id
+  const attr = ['data-action', 'data-order', 'data-pcfg', 'data-pkey', 'data-cscenario'].find((name) => control.hasAttribute(name))
+  return attr ? `[${attr}="${CSS.escape(control.getAttribute(attr))}"]` : null
+}
+
 async function renderSettingsPanel() {
   const el = $('#panelSettings')
   const request = ++settingsRequest
-  el.innerHTML = '<p class="muted small" role="status">{{html:loadingSettings}}</p>'
+  const open = $$('.option-group', el).map((group) => group.open)
+  const scroll = el.scrollTop
+  const active = document.activeElement?.closest?.('#panelSettings [data-action]') ?? $('#setAuthRequired:disabled', el)
+  const editing = $('[data-setting-edited]', el)
+  if (!editing) el.innerHTML = '<p class="muted small" role="status">{{html:loadingSettings}}</p>'
   let response
   try {
     response = await Promise.all([api('settings'), api('screen'), api('providers'), api('permissions').catch(() => null), api('companion').catch(() => null)])
   } catch (err) {
+    if (request === settingsRequest && editing) return toast(err.message, true)
     if (request === settingsRequest) el.innerHTML = `<p role="alert">{{html:couldNotLoadSettings}}${esc(err.message)}</p><button class="btn small" data-action="open-panel" data-panel="settings">{{html:reloadSettings}}</button>`
     return
   }
@@ -2990,192 +3103,243 @@ async function renderSettingsPanel() {
   S.companion = companion
   S.screen = screen
   W.catalog = providers
+  const edits = $$('[data-setting-edited]', el)
   el.innerHTML = `
-    <div class="sect">${languageSelector()}</div>
     <div class="sect">
-      <h4>{{html:chat}}</h4>
-      <div class="field"><label>{{html:defaultModel2}}</label>
+      ${languageSelector()}
+      <div class="switch"><span id="themeLabel">{{html:theme}}</span><button type="button" class="btn small" data-action="cycle-theme" id="themeBtn" aria-labelledby="themeLabel themeBtn">{{html:theme}}</button></div>
+      <div class="field"><label for="setModel">{{html:defaultModel2}}</label>
         <select id="setModel">${c.models.map((m) => `<option value="${esc(m.id)}" ${m.id === c.defaultModel ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select></div>
-      <div class="field"><label>{{html:temperature}} <b>${c.generation.temperature}</b></label>
-        <input type="range" id="setTemp" min="0" max="1.4" step="0.05" value="${c.generation.temperature}" /></div>
-      <div class="field"><label>{{html:systemPrompt}}</label><textarea id="setSystem">${esc(c.systemPrompt)}</textarea></div>
-    </div>
-    <div class="sect">
-      <h4>{{html:webSearch}}</h4>
-      <div class="switch"><span>{{html:allowWebSearch}}</span><input type="checkbox" id="setSearchOn" ${c.search.enabled ? 'checked' : ''} /></div>
-      <p class="muted small" style="margin:6px 0">{{html:selectSearchProvidersInTheOrderEcho}}</p>
-      ${wizardChainRows()}
-      <div class="field" style="margin-top:10px"><label>{{html:searchResultsPerQuery}} <b>${c.search.maxResults}</b></label>
-        <input type="range" id="setCount" min="3" max="10" step="1" value="${c.search.maxResults}" /></div>
-      <div class="switch"><span>{{html:readTheFirstSearchResultAutomatically}}</span><input type="checkbox" id="setReadPages" ${c.search.readPages ? 'checked' : ''} /></div>
-      <div class="field"><label>{{html:maximumToolRoundsPerReply}} <b>${c.search.maxToolRounds}</b></label>
-        <input type="range" id="setRounds" min="1" max="12" step="1" value="${c.search.maxToolRounds}" /></div>
-      <div class="row"><button class="btn small" data-action="search-test">{{html:testSearchProviders}}</button></div>
-    </div>
-    <div class="sect">
-      <h4>{{html:setupAndPermissions}}</h4>
       <div class="row">
         <button class="btn small" data-action="rerun-wizard">{{html:runSetupAgain}}</button>
-        <span class="muted small">{{html:endpoint}} ${c.upstreamConfigured ? '{{msg:configured}}' : '{{msg:notConfigured}}'} {{msg:memoryProfile2}} ${esc(providers.profiles[c.memory.profile ?? 'standard']?.label ?? c.memory.profile ?? '')} {{msg:searchProviders2}} ${esc((c.search.order ?? []).map(id => providers.search.find(p => p.id === id)?.label ?? id).join(' → ') || '{{msg:webSearchOff}}')}</span>
+        ${c.upstreamConfigured ? '' : '<span class="muted small">{{html:connectAModel}}</span>'}
       </div>
-      ${
-        perms
-          ? `<div class="chain" style="margin-top:8px">
-              <div class="chain-row"><span class="idx">${perms.configured ? '✓' : '!'}</span><span style="flex:1">{{html:modelEndpoint}}{{msg:wordSpace}}${perms.configured ? '{{msg:configured}}' : '{{msg:notConfigured}}'}</span></div>
-              <div class="chain-row"><span class="idx">${perms.runningUnderLaunchd ? '✓' : '!'}</span><span style="flex:1">${perms.runningUnderLaunchd ? '{{msg:runningWithLaunchdAtLogin}}' : '{{msg:startedManuallyRunInstallShToStart}}'}</span></div>
-              <div class="chain-row"><span class="idx">${perms.tools.swiftc ? '✓' : '!'}</span><span style="flex:1">swiftc ${perms.tools.swiftc ? '{{msg:available}}' : '{{msg:missingRunXcodeSelectInstall}}'}</span></div>
-              <div class="chain-row"><span class="idx">${perms.authRequired ? '✓' : '·'}</span><span style="flex:1">${perms.authRequired ? '{{msg:passwordProtectionIsOn}}' : '{{msg:noSignInRequired}}'} · ${esc(perms.bind)} :${perms.port}</span></div>
-              <div class="chain-row"><span class="idx">·</span><span style="flex:1">{{html:dataFolder}}${esc(perms.dataDir)}</span></div>
-            </div>
-            <div class="row" style="margin-top:8px"><button class="btn small" data-action="perm-test">{{html:testScreenRecordingPermission}}</button>
-            <span class="muted small" id="permOut">${esc(perms.notes.screen)}</span></div>`
-          : '<div class="muted small">{{html:couldNotLoadPermissions}}</div>'
-      }
     </div>
-    <div class="sect">
-      <h4>{{html:diagnostics}} <span class="muted small">{{html:fromLocalMetricsJsonl}}</span></h4>
-      <div id="diagBox" class="list"><div class="muted small">{{html:loading3}}</div></div>
-      <div class="row" style="margin-top:8px">
-        <button class="btn small" data-action="load-diag">{{html:refreshDiagnostics}}</button>
+    <details class="option-group">
+      <summary>{{html:modelResponses}}</summary>
+      <div class="sect">
+        <div class="field"><label for="setTemp">{{html:temperature}} <b>${c.generation.temperature}</b></label>
+          <input type="range" id="setTemp" min="0" max="1.4" step="0.05" value="${c.generation.temperature}" /></div>
+        <div class="field"><label for="setSystem">{{html:systemPrompt}}</label><textarea id="setSystem">${esc(c.systemPrompt)}</textarea></div>
+      </div>
+    </details>
+    <details class="option-group">
+      <summary>{{html:webSearch}}</summary>
+      <div class="sect">
+        <label class="switch"><span>{{html:allowWebSearch}}</span><input type="checkbox" id="setSearchOn" ${c.search.enabled ? 'checked' : ''} /></label>
+        <p class="muted small" style="margin:6px 0">{{html:selectSearchProvidersInTheOrderEcho}}</p>
+        ${wizardChainRows()}
+        <div class="field" style="margin-top:10px"><label for="setCount">{{html:searchResultsPerQuery}} <b>${c.search.maxResults}</b></label>
+          <input type="range" id="setCount" min="3" max="10" step="1" value="${c.search.maxResults}" /></div>
+        <label class="switch"><span>{{html:readTheFirstSearchResultAutomatically}}</span><input type="checkbox" id="setReadPages" ${c.search.readPages ? 'checked' : ''} /></label>
+        <div class="field"><label for="setRounds">{{html:maximumToolRoundsPerReply}} <b>${c.search.maxToolRounds}</b></label>
+          <input type="range" id="setRounds" min="1" max="12" step="1" value="${c.search.maxToolRounds}" /></div>
+        <div class="row"><button class="btn small" data-action="search-test">{{html:testSearchProviders}}</button></div>
+      </div>
+    </details>
+    <details class="option-group">
+      <summary>{{html:imagesAndDrawing}}</summary>
+      <div class="sect">
+        <label class="switch"><span>{{html:allowImageInput}}</span><input type="checkbox" id="setImageIn" ${c.media?.imageInput !== false ? 'checked' : ''} /></label>
+        <label class="switch"><span>{{html:allowImageGeneration}}</span><input type="checkbox" id="setImageOut" ${c.media?.imageOutput !== false ? 'checked' : ''} /></label>
+        <div class="field"><label for="setImageModel">{{html:imageModel}}</label>
+          <select id="setImageModel">${(c.imageModels ?? [])
+            .map((m) => `<option value="${esc(m.id)}" ${m.id === c.defaultImageModel ? 'selected' : ''}>${esc(m.label)}${m.note ? ` · ${esc(m.note)}` : ''}</option>`)
+            .join('')}</select></div>
+        <div class="field"><label for="setMaxEdge">{{html:maximumImageEdgeBeforeUpload}} <b>${c.media?.maxEdge ?? 1536}</b> px</label>
+          <input type="range" id="setMaxEdge" min="768" max="2048" step="128" value="${c.media?.maxEdge ?? 1536}" /></div>
+        <p class="muted small">{{html:imageInputRequiresAChatModelWith}}</p>
+      </div>
+    </details>
+    <details class="option-group">
+      <summary>{{html:memory}}</summary>
+      <div class="sect">
+        <div class="field"><label for="setProfile">{{html:memoryProfileSelectingOneAppliesItsSettings}}</label>
+          <select id="setProfile">${Object.entries(providers.profiles)
+            .map(([id, p]) => `<option value="${id}" ${(c.memory.profile ?? 'standard') === id ? 'selected' : ''}>${esc(p.label)}</option>`)
+            .join('')}</select></div>
+        <label class="switch"><span>{{html:enableLongTermMemory}}</span><input type="checkbox" id="setMemOn" ${c.memory.enabled ? 'checked' : ''} /></label>
+        <label class="switch"><span>{{html:extractFactsAfterAConversation}}</span><input type="checkbox" id="setExtract" ${c.memory.extract ? 'checked' : ''} /></label>
+        <label class="switch"><span>{{html:includeMemoryInModelPrompts}}</span><input type="checkbox" id="setInject" ${c.memory.inject ? 'checked' : ''} /></label>
+        <label class="switch"><span>{{html:reviewMemoryPeriodically}}</span><input type="checkbox" id="setDreamOn" ${c.dream.enabled ? 'checked' : ''} /></label>
+        <div class="field"><label for="setDreamGap">{{html:reviewIntervalInHours}}<b>${c.dream.intervalHours}</b></label>
+          <input type="range" id="setDreamGap" min="1" max="24" step="1" value="${c.dream.intervalHours}" /></div>
+      </div>
+    </details>
+    <details class="option-group">
+      <summary>{{html:reminderSettings}}</summary>
+      <div class="sect">
+        <div class="field"><label for="setBudget">{{html:maximumProactiveMessagesPerDay}} <b>${c.proactive.dailyBudget}</b></label>
+          <input type="range" id="setBudget" min="0" max="12" step="1" value="${c.proactive.dailyBudget}" /></div>
+        <div class="field"><label for="setMinGap">{{html:minimumIntervalInMinutes}}<b>${c.proactive.minGapMinutes}</b></label>
+          <input type="range" id="setMinGap" min="10" max="240" step="5" value="${c.proactive.minGapMinutes}" /></div>
+        <div class="field"><label for="setThresh">{{html:contentSelectionThreshold}} <b>${c.proactive.confidenceThreshold}</b></label>
+          <input type="range" id="setThresh" min="0.3" max="0.95" step="0.01" value="${c.proactive.confidenceThreshold}" /></div>
+        <div class="field"><label>{{html:quietHoursInLocalTime}}</label>
+          <div class="row"><input type="text" id="setQuietStart" aria-label="{{html:quietHoursStart}}" value="${esc(c.proactive.quietHours.start)}" style="width:110px" />
+          <span class="muted">→</span><input type="text" id="setQuietEnd" aria-label="{{html:quietHoursEnd}}" value="${esc(c.proactive.quietHours.end)}" style="width:110px" /></div></div>
+        <label class="switch"><span>{{html:showMacosNotificationsForProactiveMessages}}</span><input type="checkbox" id="setNotify" ${c.proactive.notify ? 'checked' : ''} /></label>
+      </div>
+      <div class="sect">
+        <h4>{{html:reminderTimingAndSharedInterruptionBudget}}</h4>
+        <div class="field"><label for="setAttentionStyle">{{html:reminderStyle}}</label>
+          <select id="setAttentionStyle" aria-describedby="attentionStyleHelp">${Object.entries(ATTENTION_STYLE_LABELS).map(([value, label]) =>
+            `<option value="${value}" ${value === (c.attention?.style ?? 'balanced') ? 'selected' : ''}>${label} · ${ATTENTION_STYLE_HINTS[value]}</option>`).join('')}</select></div>
+        <p class="muted small" id="attentionStyleHelp">{{html:aPresetSetsTheStartingValuesEcho}}</p>
+        <p class="muted small">{{html:remindersCompanionBubblesAndDeliveredDraftsShare}}</p>
+        <div class="field"><label for="setAttentionBudget">{{html:maximumInterruptionsPerDay}}</label><input id="setAttentionBudget" type="number" min="0" max="100" step="1" required value="${c.attention?.dailyBudget ?? 20}" /></div>
+        <div class="field"><label for="setAttentionGap">{{html:minimumSecondsBetweenChannels}}</label><input id="setAttentionGap" type="number" min="0" max="3600" step="5" required value="${c.attention?.minGapSeconds ?? 75}" /></div>
+      </div>
+    </details>
+    <details class="option-group">
+      <summary>{{html:screenAndCompanion}}</summary>
+      <div class="sect">
+        <h4>{{html:screenAwareness}}</h4>
+        <label class="switch"><span>{{html:enableCaptureFromTheMenuBar}}</span><input type="checkbox" id="setScreenOn" ${c.screen?.enabled ? 'checked' : ''} /></label>
+        <div class="field"><label for="setScreenGap">{{html:captureInterval}} <b>${c.screen?.intervalMinutes ?? 5}</b> {{html:minutes}}</label>
+          <input type="range" id="setScreenGap" min="1" max="30" step="1" value="${c.screen?.intervalMinutes ?? 5}" /></div>
+        <div class="field"><label for="setScreenMode">{{html:analysisMethod}}</label>
+          <select id="setScreenMode">
+            <option value="ocr" ${c.screen?.mode !== 'image' ? 'selected' : ''}>{{html:onDeviceOcrRecommendedScreenshotsStayOn}}</option>
+            <option value="image" ${c.screen?.mode === 'image' ? 'selected' : ''}>{{html:sendScreenshotsToTheModel}}</option>
+          </select></div>
+        <div class="field"><label for="setScreenDays">{{html:daysToKeepScreenSessionSummaries}} <b>${c.screen?.retentionDays ?? 7}</b></label>
+          <input type="range" id="setScreenDays" min="0" max="14" step="1" value="${c.screen?.retentionDays ?? 7}" /></div>
+        <div class="field"><label for="setBlocklist">{{html:excludedAppsCommaSeparatedEmptyByDefault}}</label>
+          <input type="text" id="setBlocklist" placeholder="{{html:forExample1passwordAlipayTerminal}}" value="${esc((c.screen?.blocklist ?? []).join('{{msg:listSeparator}}'))}" /></div>
+        <div class="field"><label for="setExcludes">{{html:excludedTextPatternsCommaSeparatedRegularExpressions}}</label>
+          <input type="text" id="setExcludes" placeholder="{{html:forExamplePasswordPassportNumber}}" value="${esc((c.screen?.excludeTitlePatterns ?? []).join(','))}" /></div>
+        <p class="muted small">{{html:echoSkipsLockedAndIdleScreensBy}}</p>
+      </div>
+      <div class="sect">
+        <h4>{{html:companionMode}} <span class="muted small">{{html:occasionalSuggestionsAboutYourCurrentScreen}}</span></h4>
+        <label class="switch"><span>{{html:enableCompanionModeMoreFrequentScreenChecks}}</span><input type="checkbox" id="setCompOn" ${c.companion?.enabled ? 'checked' : ''} /></label>
+        <p class="muted small">{{html:theMenuBarAppChecksTheScreen}} ${c.companion?.intervalSeconds ?? 20} {{html:secondsUsingLocalOcrAndDeletesEach}}
+          {{html:echoCanHelpWithTheToneOf}}
+          {{html:echoSkipsUnchangedScreensBubblesRespectHourly}}</p>
+        <div class="field"><label for="setCompInterval">{{html:screenCheckInterval}} <b>${c.companion?.intervalSeconds ?? 20}</b> {{html:seconds}}</label>
+          <input type="range" id="setCompInterval" min="5" max="120" step="5" value="${c.companion?.intervalSeconds ?? 20}" /></div>
+        <div class="field"><label for="setCompBudget">{{html:maximumBubblesPerHour}} <b>${c.companion?.hourlyBudget ?? 15}</b></label>
+          <input type="range" id="setCompBudget" min="1" max="40" step="1" value="${c.companion?.hourlyBudget ?? 15}" /></div>
+        <div class="field"><label for="setCompGap">{{html:minimumGapBetweenBubbles}} <b>${c.companion?.minGapSeconds ?? 75}</b> {{html:seconds}}</label>
+          <input type="range" id="setCompGap" min="20" max="600" step="5" value="${c.companion?.minGapSeconds ?? 75}" /></div>
+        <div class="field"><label>{{html:showSuggestionsInTheseContextsClearAll}}</label>
+          <div class="row">${(S.companion?.scenarios ? Object.entries(S.companion.scenarios) : []).map(([id, label]) =>
+            `<label class="pill" style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" data-cscenario="${id}" ${(S.companion?.enabledScenarios ?? []).includes(id) ? 'checked' : ''} />${esc(label)}</label>`).join('') || '<span class="muted small">{{html:loading2}}</span>'}</div></div>
+        <div class="row"><button class="btn small" data-action="comp-pause">${S.companion?.paused ? '{{msg:resumeCompanion}}' : '{{msg:pauseFor30Minutes}}'}</button>
+          <span class="muted small">{{html:framesSeenToday}} ${S.companion?.framesToday ?? 0} {{msg:bubblesThisHour}} ${S.companion?.hourCount ?? 0}/${c.companion?.hourlyBudget ?? 15} {{msg:consecutiveDismissals}} ${S.companion?.dismissStreak ?? 0} {{html:times}}</span></div>
+        <div class="list" style="margin-top:8px">${(S.companion?.recent ?? []).slice(0, 5).map((b) =>
+          `<div class="mem-item"><div class="txt">${esc(b.bubble)}
+            <div class="muted small">${esc(S.companion.scenarios?.[b.scenario] ?? b.scenario)} · ${esc(b.topic)} · ${String(b.ts).slice(11, 16)} · ${esc(BUBBLE_STATUS[b.status] ?? b.status)}${b.why && !b.selection ? ` · ${esc(b.why.slice(0, 60))}` : ''}</div>${selectionDetails(b.selection)}</div></div>`).join('')}</div>
+      </div>
+    </details>
+    <details class="option-group">
+      <summary>{{html:connectionsAndPermissions}}</summary>
+      <div class="sect">
+        ${
+          perms
+            ? `<div class="chain" style="margin-top:8px">
+                <div class="chain-row"><span class="idx">${perms.configured ? '✓' : '!'}</span><span style="flex:1">{{html:modelEndpoint}}{{msg:wordSpace}}${perms.configured ? '{{msg:configured}}' : '{{msg:notConfigured}}'}</span></div>
+                <div class="chain-row"><span class="idx">${perms.runningUnderLaunchd ? '✓' : '!'}</span><span style="flex:1">${perms.runningUnderLaunchd ? '{{msg:runningWithLaunchdAtLogin}}' : '{{msg:startedManuallyRunInstallShToStart}}'}</span></div>
+                <div class="chain-row"><span class="idx">${perms.tools.swiftc ? '✓' : '!'}</span><span style="flex:1">swiftc ${perms.tools.swiftc ? '{{msg:available}}' : '{{msg:missingRunXcodeSelectInstall}}'}</span></div>
+                <div class="chain-row"><span class="idx">${perms.authRequired ? '✓' : '·'}</span><span style="flex:1">${perms.authRequired ? '{{msg:passwordProtectionIsOn}}' : '{{msg:noSignInRequired}}'} · ${esc(perms.bind)} :${perms.port}</span></div>
+                <div class="chain-row"><span class="idx">·</span><span style="flex:1">{{html:dataFolder}}${esc(perms.dataDir)}</span></div>
+              </div>
+              <div class="row" style="margin-top:8px"><button class="btn small" data-action="perm-test">{{html:testScreenRecordingPermission}}</button>
+              <span class="muted small" id="permOut">${esc(perms.notes.screen)}</span></div>`
+            : '<div class="muted small">{{html:couldNotLoadPermissions}}</div>'
+        }
+      </div>
+      <div class="sect">
+        <h4>{{html:mcpServers}}</h4>
+        <div class="list">${
+          mcp.length
+            ? mcp.map((s) => `<div class="mem-item"><div class="txt">${esc(s.name)}<div class="muted small">${esc(MCP_STATE[s.state] ?? s.state)} · ${s.tools} {{msg:tools}}${s.error ? ` · ${esc(s.error)}` : ''}</div></div></div>`).join('')
+            : '<div class="muted small">{{html:noMcpServersConfiguredAddAStdio}}</div>'
+        }</div>
+        <div class="row" style="margin-top:8px"><button class="btn small" data-action="mcp-reload">{{html:reloadMcpServers}}</button>
+        <button class="btn small" data-action="search-test">{{html:testSearchProviders}}</button></div>
+      </div>
+      <div class="sect">
+        <h4>{{html:service}}</h4>
+        <div class="kv"><dt>{{html:listeningAddress}}</dt><dd>${c.listener ? `${c.listener.bind === 'all' ? '{{msg:localNetwork}}' : '{{msg:thisMacOnly}}'} · ${esc(c.listener.address)}:${esc(c.listener.port)}` : '{{msg:listenerInformationUnavailable}}'}</dd>
+        ${c.listener?.lanUrl ? `<dt>{{html:accessOnTheSameNetwork}}</dt><dd>${esc(c.listener.lanUrl)}</dd>` : ''}
+        <dt>{{html:dataFolder2}}</dt><dd style="text-align:left;font:11px var(--mono)">data/</dd></div>
+        <div class="row" style="margin-top:8px"><button class="btn small" data-action="change-passwd">{{html:changeAccessPassword}}</button></div>
+      </div>
+    </details>
+    <details class="option-group">
+      <summary>{{html:storageAndDiagnostics}}</summary>
+      <div class="sect">
+        <h4>{{html:storageLimits}}</h4>
+        <div class="muted small">{{html:currentUsageScreenshots}} ${(S.screen?.storage?.screenshots?.mb ?? 0)}{{msg:mbGeneratedImages}} ${(S.screen?.storage?.uploads?.mb ?? 0)}{{msg:mbTextRecords}} ${(S.screen?.storage?.texts?.kb ?? 0)}KB</div>
+        <div class="field"><label for="setShotBudget">{{html:screenshotStorageLimit}} <b>${c.storage?.screenImageBudgetMB ?? 200}</b> MB</label>
+          <input type="range" id="setShotBudget" min="20" max="1000" step="20" value="${c.storage?.screenImageBudgetMB ?? 200}" /></div>
+        <div class="field"><label for="setUploadBudget">{{html:generatedImageStorageLimit}} <b>${c.storage?.uploadsBudgetMB ?? 300}</b> MB</label>
+          <input type="range" id="setUploadBudget" min="50" max="2000" step="50" value="${c.storage?.uploadsBudgetMB ?? 300}" /></div>
+        <div class="row"><button class="btn small" data-action="storage-prune">{{html:cleanUpNow}}</button>
+          <span class="muted small">{{html:at80OfAStorageLimitEcho}}</span></div>
+      </div>
+      <div class="sect">
+        <h4>{{html:diagnostics}} <span class="muted small">{{html:fromLocalMetricsJsonl}}</span></h4>
+        <div id="diagBox" class="list" aria-live="polite"></div>
+        <div class="row" style="margin-top:8px">
+          <button class="btn small" data-action="load-diag">{{html:refreshDiagnostics}}</button>
+        </div>
+      </div>
+    </details>
+    <details class="option-group">
+      <summary>{{html:privacyAndData}}</summary>
+      <div class="sect">
+        <h4>{{html:accessControl}}</h4>
+        <label class="switch"><span>{{html:requireAPassword}}{{msg:wordSpace}}${c.listener?.bind === 'all' ? '{{msg:availableOnTheLocalNetwork}}' : ''}</span>
+          <input type="checkbox" id="setAuthRequired" ${c.auth?.required ? 'checked' : ''} /></label>
+        <div class="row" style="margin-top:6px">
+          <button class="btn small" data-action="set-passwd">${c.auth?.passwordSet ? '{{msg:changePassword}}' : '{{msg:setPassword}}'}</button>
+          <span class="muted small">${c.auth?.required ? '{{msg:signInRequired}}' : '{{msg:signInOptional}}'}</span>
+        </div>
+      </div>
+      <div class="sect">
+        <h4>{{html:privacyControls}}</h4>
         <button class="btn small" data-action="backup">{{html:exportJsonBackup}}</button>
+        <p class="muted small">{{html:forgetEverythingClearsFactsWorkingAndCore}}</p>
+        <div class="row">
+          <button class="btn small danger" data-action="wipe" data-scope="memory">{{html:clearAllMemory}}</button>
+          <button class="btn small danger" data-action="wipe" data-scope="all">{{html:alsoClearConversations}}</button>
+        </div>
       </div>
-    </div>
-    <div class="sect">
-      <h4>{{html:privacyControls}}</h4>
-      <p class="muted small">{{html:forgetEverythingClearsFactsWorkingAndCore}}</p>
-      <div class="row">
-        <button class="btn small" data-action="wipe" data-scope="memory">{{html:clearAllMemory}}</button>
-        <button class="btn small" data-action="wipe" data-scope="all">{{html:alsoClearConversations}}</button>
-      </div>
-    </div>
-    <div class="sect">
-      <h4>{{html:imagesAndMultimodalInput}}</h4>
-      <div class="switch"><span>{{html:allowImageInput}}</span><input type="checkbox" id="setImageIn" ${c.media?.imageInput !== false ? 'checked' : ''} /></div>
-      <div class="switch"><span>{{html:allowImageGeneration}}</span><input type="checkbox" id="setImageOut" ${c.media?.imageOutput !== false ? 'checked' : ''} /></div>
-      <div class="field"><label>{{html:imageModel}}</label>
-        <select id="setImageModel">${(c.imageModels ?? [])
-          .map((m) => `<option value="${esc(m.id)}" ${m.id === c.defaultImageModel ? 'selected' : ''}>${esc(m.label)}${m.note ? ` · ${esc(m.note)}` : ''}</option>`)
-          .join('')}</select></div>
-      <div class="field"><label>{{html:maximumImageEdgeBeforeUpload}} <b>${c.media?.maxEdge ?? 1536}</b> px</label>
-        <input type="range" id="setMaxEdge" min="768" max="2048" step="128" value="${c.media?.maxEdge ?? 1536}" /></div>
-      <p class="muted small">{{html:imageInputRequiresAChatModelWith}}</p>
-    </div>
-    <div class="sect">
-      <h4>{{html:screenAwareness}}</h4>
-      <div class="switch"><span>{{html:enableCaptureFromTheMenuBar}}</span><input type="checkbox" id="setScreenOn" ${c.screen?.enabled ? 'checked' : ''} /></div>
-      <div class="field"><label>{{html:captureInterval}} <b>${c.screen?.intervalMinutes ?? 5}</b> {{html:minutes}}</label>
-        <input type="range" id="setScreenGap" min="1" max="30" step="1" value="${c.screen?.intervalMinutes ?? 5}" /></div>
-      <div class="field"><label>{{html:analysisMethod}}</label>
-        <select id="setScreenMode">
-          <option value="ocr" ${c.screen?.mode !== 'image' ? 'selected' : ''}>{{html:onDeviceOcrRecommendedScreenshotsStayOn}}</option>
-          <option value="image" ${c.screen?.mode === 'image' ? 'selected' : ''}>{{html:sendScreenshotsToTheModel}}</option>
-        </select></div>
-      <div class="field"><label>{{html:daysToKeepScreenSessionSummaries}} <b>${c.screen?.retentionDays ?? 7}</b></label>
-        <input type="range" id="setScreenDays" min="0" max="14" step="1" value="${c.screen?.retentionDays ?? 7}" /></div>
-      <div class="field"><label>{{html:excludedAppsCommaSeparatedEmptyByDefault}}</label>
-        <input type="text" id="setBlocklist" placeholder="{{html:forExample1passwordAlipayTerminal}}" value="${esc((c.screen?.blocklist ?? []).join('{{msg:listSeparator}}'))}" /></div>
-      <div class="field"><label>{{html:excludedTextPatternsCommaSeparatedRegularExpressions}}</label>
-        <input type="text" id="setExcludes" placeholder="{{html:forExamplePasswordPassportNumber}}" value="${esc((c.screen?.excludeTitlePatterns ?? []).join(','))}" /></div>
-      <p class="muted small">{{html:echoSkipsLockedAndIdleScreensBy}}</p>
-    </div>
-    <div class="sect">
-      <h4>{{html:companionMode}} <span class="muted small">{{html:occasionalSuggestionsAboutYourCurrentScreen}}</span></h4>
-      <div class="switch"><span>{{html:enableCompanionModeMoreFrequentScreenChecks}}</span><input type="checkbox" id="setCompOn" ${c.companion?.enabled ? 'checked' : ''} /></div>
-      <p class="muted small">{{html:theMenuBarAppChecksTheScreen}} ${c.companion?.intervalSeconds ?? 20} {{html:secondsUsingLocalOcrAndDeletesEach}}
-        {{html:echoCanHelpWithTheToneOf}}
-        {{html:echoSkipsUnchangedScreensBubblesRespectHourly}}</p>
-      <div class="field"><label>{{html:screenCheckInterval}} <b>${c.companion?.intervalSeconds ?? 20}</b> {{html:seconds}}</label>
-        <input type="range" id="setCompInterval" min="5" max="120" step="5" value="${c.companion?.intervalSeconds ?? 20}" /></div>
-      <div class="field"><label>{{html:maximumBubblesPerHour}} <b>${c.companion?.hourlyBudget ?? 15}</b></label>
-        <input type="range" id="setCompBudget" min="1" max="40" step="1" value="${c.companion?.hourlyBudget ?? 15}" /></div>
-      <div class="field"><label>{{html:minimumGapBetweenBubbles}} <b>${c.companion?.minGapSeconds ?? 75}</b> {{html:seconds}}</label>
-        <input type="range" id="setCompGap" min="20" max="600" step="5" value="${c.companion?.minGapSeconds ?? 75}" /></div>
-      <div class="field"><label>{{html:showSuggestionsInTheseContextsClearAll}}</label>
-        <div class="row">${(S.companion?.scenarios ? Object.entries(S.companion.scenarios) : []).map(([id, label]) =>
-          `<label class="pill" style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" data-cscenario="${id}" ${(S.companion?.enabledScenarios ?? []).includes(id) ? 'checked' : ''} />${esc(label)}</label>`).join('') || '<span class="muted small">{{html:loading2}}</span>'}</div></div>
-      <div class="row"><button class="btn small" data-action="comp-pause">${S.companion?.paused ? '{{msg:resumeCompanion}}' : '{{msg:pauseFor30Minutes}}'}</button>
-        <span class="muted small">{{html:framesSeenToday}} ${S.companion?.framesToday ?? 0} {{msg:bubblesThisHour}} ${S.companion?.hourCount ?? 0}/${c.companion?.hourlyBudget ?? 15} {{msg:consecutiveDismissals}} ${S.companion?.dismissStreak ?? 0} {{html:times}}</span></div>
-      <div class="list" style="margin-top:8px">${(S.companion?.recent ?? []).slice(0, 5).map((b) =>
-        `<div class="mem-item"><div class="txt">${esc(b.bubble)}
-          <div class="muted small">${esc(S.companion.scenarios?.[b.scenario] ?? b.scenario)} · ${esc(b.topic)} · ${String(b.ts).slice(11, 16)} · ${esc(BUBBLE_STATUS[b.status] ?? b.status)}${b.why && !b.selection ? ` · ${esc(b.why.slice(0, 60))}` : ''}</div>${selectionDetails(b.selection)}</div></div>`).join('')}</div>
-    </div>
-    <div class="sect">
-      <h4>{{html:storageLimits}}</h4>
-      <div class="muted small">{{html:currentUsageScreenshots}} ${(S.screen?.storage?.screenshots?.mb ?? 0)}{{msg:mbGeneratedImages}} ${(S.screen?.storage?.uploads?.mb ?? 0)}{{msg:mbTextRecords}} ${(S.screen?.storage?.texts?.kb ?? 0)}KB</div>
-      <div class="field"><label>{{html:screenshotStorageLimit}} <b>${c.storage?.screenImageBudgetMB ?? 200}</b> MB</label>
-        <input type="range" id="setShotBudget" min="20" max="1000" step="20" value="${c.storage?.screenImageBudgetMB ?? 200}" /></div>
-      <div class="field"><label>{{html:generatedImageStorageLimit}} <b>${c.storage?.uploadsBudgetMB ?? 300}</b> MB</label>
-        <input type="range" id="setUploadBudget" min="50" max="2000" step="50" value="${c.storage?.uploadsBudgetMB ?? 300}" /></div>
-      <div class="row"><button class="btn small" data-action="storage-prune">{{html:cleanUpNow}}</button>
-        <span class="muted small">{{html:at80OfAStorageLimitEcho}}</span></div>
-    </div>
-    <div class="sect">
-      <h4>{{html:memory}}</h4>
-      <div class="field"><label>{{html:memoryProfileSelectingOneAppliesItsSettings}}</label>
-        <select id="setProfile">${Object.entries(providers.profiles)
-          .map(([id, p]) => `<option value="${id}" ${(c.memory.profile ?? 'standard') === id ? 'selected' : ''}>${esc(p.label)}</option>`)
-          .join('')}</select></div>
-      <div class="switch"><span>{{html:enableLongTermMemory}}</span><input type="checkbox" id="setMemOn" ${c.memory.enabled ? 'checked' : ''} /></div>
-      <div class="switch"><span>{{html:extractFactsAfterAConversation}}</span><input type="checkbox" id="setExtract" ${c.memory.extract ? 'checked' : ''} /></div>
-      <div class="switch"><span>{{html:includeMemoryInModelPrompts}}</span><input type="checkbox" id="setInject" ${c.memory.inject ? 'checked' : ''} /></div>
-    </div>
-    <div class="sect">
-      <h4>{{html:memoryReviewAndProactiveAssistance}}</h4>
-      <div class="switch"><span>{{html:reviewMemoryPeriodically}}</span><input type="checkbox" id="setDreamOn" ${c.dream.enabled ? 'checked' : ''} /></div>
-      <div class="field"><label>{{html:reviewIntervalInHours}}<b>${c.dream.intervalHours}</b></label>
-        <input type="range" id="setDreamGap" min="1" max="24" step="1" value="${c.dream.intervalHours}" /></div>
-      <div class="field"><label>{{html:maximumProactiveMessagesPerDay}} <b>${c.proactive.dailyBudget}</b></label>
-        <input type="range" id="setBudget" min="0" max="12" step="1" value="${c.proactive.dailyBudget}" /></div>
-      <div class="field"><label>{{html:minimumIntervalInMinutes}}<b>${c.proactive.minGapMinutes}</b></label>
-        <input type="range" id="setMinGap" min="10" max="240" step="5" value="${c.proactive.minGapMinutes}" /></div>
-      <div class="field"><label for="setThresh">{{html:contentSelectionThreshold}} <b>${c.proactive.confidenceThreshold}</b></label>
-        <input type="range" id="setThresh" min="0.3" max="0.95" step="0.01" value="${c.proactive.confidenceThreshold}" /></div>
-      <div class="field"><label>{{html:quietHoursInLocalTime}}</label>
-        <div class="row"><input type="text" id="setQuietStart" value="${esc(c.proactive.quietHours.start)}" style="width:110px" />
-        <span class="muted">→</span><input type="text" id="setQuietEnd" value="${esc(c.proactive.quietHours.end)}" style="width:110px" /></div></div>
-      <div class="switch"><span>{{html:showMacosNotificationsForProactiveMessages}}</span><input type="checkbox" id="setNotify" ${c.proactive.notify ? 'checked' : ''} /></div>
-    </div>
-    <div class="sect">
-      <h4>{{html:reminderTimingAndSharedInterruptionBudget}}</h4>
-      <div class="field"><label for="setAttentionStyle">{{html:reminderStyle}}</label>
-        <select id="setAttentionStyle" aria-describedby="attentionStyleHelp">${Object.entries(ATTENTION_STYLE_LABELS).map(([value, label]) =>
-          `<option value="${value}" ${value === (c.attention?.style ?? 'balanced') ? 'selected' : ''}>${label} · ${ATTENTION_STYLE_HINTS[value]}</option>`).join('')}</select></div>
-      <p class="muted small" id="attentionStyleHelp">{{html:aPresetSetsTheStartingValuesEcho}}</p>
-      <p class="muted small">{{html:remindersCompanionBubblesAndDeliveredDraftsShare}}</p>
-      <div class="field"><label for="setAttentionBudget">{{html:maximumInterruptionsPerDay}}</label><input id="setAttentionBudget" type="number" min="0" max="100" step="1" required value="${c.attention?.dailyBudget ?? 20}" /></div>
-      <div class="field"><label for="setAttentionGap">{{html:minimumSecondsBetweenChannels}}</label><input id="setAttentionGap" type="number" min="0" max="3600" step="5" required value="${c.attention?.minGapSeconds ?? 75}" /></div>
-    </div>
-    <div class="sect">
-      <h4>{{html:mcpServers}}</h4>
-      <div class="list">${
-        mcp.length
-          ? mcp.map((s) => `<div class="mem-item"><div class="txt">${esc(s.name)}<div class="muted small">${esc(MCP_STATE[s.state] ?? s.state)} · ${s.tools} {{msg:tools}}${s.error ? ` · ${esc(s.error)}` : ''}</div></div></div>`).join('')
-          : '<div class="muted small">{{html:noMcpServersConfiguredAddAStdio}}</div>'
-      }</div>
-      <div class="row" style="margin-top:8px"><button class="btn small" data-action="mcp-reload">{{html:reloadMcpServers}}</button>
-      <button class="btn small" data-action="search-test">{{html:testSearchProviders}}</button></div>
-    </div>
-    <div class="sect">
-      <h4>{{html:accessControl}}</h4>
-      <div class="switch"><span>{{html:requireAPassword}}{{msg:wordSpace}}${c.listener?.bind === 'all' ? '{{msg:availableOnTheLocalNetwork}}' : ''}</span>
-        <input type="checkbox" id="setAuthRequired" ${c.auth?.required ? 'checked' : ''} /></div>
-      <div class="row" style="margin-top:6px">
-        <button class="btn small" data-action="set-passwd">${c.auth?.passwordSet ? '{{msg:changePassword}}' : '{{msg:setPassword}}'}</button>
-        <span class="muted small">${c.auth?.required ? '{{msg:signInRequired}}' : '{{msg:signInOptional}}'}</span>
-      </div>
-    </div>
-    <div class="sect">
-      <h4>{{html:service}}</h4>
-      <div class="kv"><dt>{{html:listeningAddress}}</dt><dd>${c.listener ? `${c.listener.bind === 'all' ? '{{msg:localNetwork}}' : '{{msg:thisMacOnly}}'} · ${esc(c.listener.address)}:${esc(c.listener.port)}` : '{{msg:listenerInformationUnavailable}}'}</dd>
-      ${c.listener?.lanUrl ? `<dt>{{html:accessOnTheSameNetwork}}</dt><dd>${esc(c.listener.lanUrl)}</dd>` : ''}
-      <dt>{{html:dataFolder2}}</dt><dd style="text-align:left;font:11px var(--mono)">data/</dd></div>
-      <div class="row" style="margin-top:8px"><button class="btn small" data-action="change-passwd">{{html:changeAccessPassword}}</button></div>
-      <div class="row"><button class="btn small primary" data-action="save-settings">{{html:saveSettings}}</button><span id="setSaved" class="muted small"></span></div>
-    </div>`
+    </details>
+    <button type="button" class="btn small" data-action="logout" ${c.auth?.required ? '' : 'hidden'}>{{html:signOut}}</button>
+    <div class="row settings-save"><button class="btn small primary" data-action="save-settings">{{html:saveSettings}}</button><span id="setSaved" role="status" class="muted small"></span></div>`
+  applyTheme()
+  el.oninput = ({ target }) => {
+    if (target.matches('[data-language], #setAuthRequired')) return
+    target.dataset.settingEdited = 'true'
+    $('#setSaved').textContent = ''
+    if (target.type === 'range') $('label b', target.closest('.field')).textContent = target.value
+  }
+  // Immediate actions (e.g. pausing the companion) reload settings independently of Save.
+  for (const old of edits) {
+    const selector = settingSelector(old)
+    const input = selector && $(selector, el)
+    if (!input) continue
+    if (input.type === 'checkbox') input.checked = old.checked
+    else input.value = old.value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+  $$('.option-group', el).forEach((group, index) => { group.open = Boolean(open[index]) })
+  el.scrollTop = scroll
+  if (active && document.activeElement === document.body) $(settingSelector(active), el)?.focus({ preventScroll: true })
 }
 
 async function saveSettings() {
-  if (['#setAttentionBudget', '#setAttentionGap'].some((selector) => $(selector)?.reportValidity?.() === false)) return
+  for (const selector of ['#setAttentionBudget', '#setAttentionGap']) {
+    const input = $(selector)
+    if (input.validity?.valid === false) input.closest('details').open = true
+    if (input.reportValidity?.() === false) return
+  }
+  const status = $('#setSaved')
+  const edited = $$('#panelSettings [data-setting-edited]').map((input) => [input, input.value, input.checked])
   const body = {
     config: {
       upstream: { defaultModel: $('#setModel').value, defaultImageModel: $('#setImageModel').value },
@@ -3230,7 +3394,15 @@ async function saveSettings() {
     if (i.value.trim()) env[i.dataset.pkey] = i.value.trim()
   })
   await api('settings', { method: 'PATCH', body: { ...body, env } })
-  $('#setSaved').textContent = '{{msg:savedAndApplied}}'
+  for (const [input, value, checked] of edited) {
+    if (input.value !== value || input.checked !== checked) continue
+    delete input.dataset.settingEdited
+    if (input.type === 'password') input.value = ''
+  }
+  if (!$('[data-setting-edited]', $('#panelSettings'))) {
+    status.textContent = '{{msg:savedAndApplied}}'
+    for (const section of $$('#panelSettings [data-language-dirty]')) delete section.dataset.languageDirty
+  }
   toast('{{msg:settingsSaved}}')
   await boot({ keep: true })
 }
@@ -3313,8 +3485,6 @@ async function boot({ keep = false } = {}) {
   $('#searchSelect').value = prefs.searchMode
   $('#thinkingBtn').setAttribute('aria-pressed', String(prefs.thinking))
   updateWorkspaceBadge()
-  const logoutBtn = document.querySelector('[data-action="logout"]')
-  if (logoutBtn) logoutBtn.hidden = !b.config.auth?.required
   renderConvs()
   const requested = new URLSearchParams(location.search).get('conv')
   const target = keep && S.convs.some((c) => c.id === S.current) ? S.current
@@ -3364,7 +3534,7 @@ function startPolling() {
       updateWorkspaceBadge()
       updateComposer()
       S.convs = b.conversations
-      renderConvs()
+      if (!$('#convList').contains?.(document.activeElement) && !openMenus().length) renderConvs()
       if (conv) {
         S.conv = conv
         renderThread({ resetScroll: false })
@@ -3378,9 +3548,6 @@ function autogrow() {
   const t = $('#input')
   t.style.height = 'auto'
   t.style.height = `${Math.min(t.scrollHeight, innerHeight * 0.4)}px`
-  const model = $('#modelSelect').selectedOptions[0]?.textContent ?? ''
-  const mode = $('#searchSelect').value
-  $('#ctxChip').textContent = `${model} · ${mode === 'off' ? '{{msg:webSearchOff}}' : mode === 'on' ? '{{msg:alwaysSearch}}' : '{{msg:searchWhenNeeded}}'}${prefs.thinking ? ' {{msg:thinkingOn}}' : ''}`
   updateComposer()
 }
 
@@ -3410,7 +3577,43 @@ async function copyText(text) {
   }
 }
 
+// Older Safari versions lack native popovers. Keep the same buttons and Escape behavior.
+const nativeMenus = 'showPopover' in document.documentElement
+const openMenus = () => $$(nativeMenus ? ':popover-open' : '.popover[data-open]')
+function closeMenus() {
+  for (const menu of openMenus()) {
+    if (nativeMenus) menu.hidePopover()
+    else {
+      delete menu.dataset.open
+      menu.trigger.setAttribute('aria-expanded', 'false')
+      if (menu.contains(document.activeElement)) menu.trigger.focus()
+    }
+  }
+}
+
 document.addEventListener('click', (e) => {
+  const trigger = e.target.closest('[popovertarget]')
+  if (trigger) {
+    const menu = document.getElementById(trigger.getAttribute('popovertarget'))
+    if (!nativeMenus) {
+      const wasOpen = menu.dataset.open
+      closeMenus()
+      if (wasOpen) return
+      menu.dataset.open = 'true'
+      menu.trigger = trigger
+      trigger.setAttribute('aria-expanded', 'true')
+    }
+    const rect = trigger.getBoundingClientRect()
+    if (menu.id === 'composerTools') {
+      menu.style.left = `${rect.left}px`
+      menu.style.bottom = `${Math.min(innerHeight - rect.top + 6, innerHeight - 168)}px`
+    } else if (menu.classList.contains('chat-actions')) {
+      menu.style.left = `${Math.max(8, rect.right - 178)}px`
+      menu.style.top = `${Math.min(rect.bottom + 4, innerHeight - 164)}px`
+    }
+    return
+  }
+  if (!e.target.closest('#chatOptions')) closeMenus()
   handleAction(e).catch((err) => toast(err.message, true))
 })
 
@@ -3420,6 +3623,8 @@ async function handleAction(e) {
   const act = btn.dataset.action
   const id = btn.dataset.id
 
+  if (act === 'catch-up') return showCatchUp()
+  if ($('#catchUp').open) $('#catchUp').close()
   if (act === 'relationship-retry') return loadRelationships()
   if (act === 'relationship-new') return showRelationshipEditor()
   if (act === 'relationship-edit') return showRelationshipEditor(id)
@@ -3464,9 +3669,13 @@ async function handleAction(e) {
     return showCommitmentEditor({ title: String(message.content).slice(0, 160) }, { source, quote: String(message.content).slice(0, 500) })
   }
   if (act === 'adopt-follow-up') return adoptFollowUp(btn)
-  if (act === 'dismiss-brief') {
-    S.brief = null
-    $('#briefCard')?.remove()
+  if (act === 'dismiss-brief') return clearBrief()
+  if (act === 'view-candidates') {
+    await openPanel('proactive')
+    const list = $('#commitmentCandidates')
+    list.tabIndex = -1
+    list.focus()
+    list.scrollIntoView({ block: 'start' })
     return
   }
   if (act === 'adopt-loop') {
@@ -3530,7 +3739,7 @@ async function handleAction(e) {
   }
   if (act === 'view-source-message') {
     if (S.stream || S.preparing) return toast('{{msg:waitForTheCurrentReplyToFinish}}', true)
-    closeDrawer()
+    if (!$('#drawer').hidden) closeDrawer()
     await selectConv(btn.dataset.conversationId)
     const message = $$('#threadInner .msg').find((node) => node.dataset.id === btn.dataset.messageId)
     if (message) {
@@ -3643,7 +3852,8 @@ async function handleAction(e) {
   }
   if (act === 'sug') {
     const input = $('#input')
-    input.value = input.value.trim() ? `${input.value}\n${btn.textContent}` : btn.textContent
+    const prompt = btn.dataset.prompt || btn.textContent
+    input.value = input.value.trim() ? `${input.value}\n${prompt}` : prompt
     POLISH.last = null
     renderPolishBox()
     saveDraft()
@@ -3672,6 +3882,7 @@ async function handleAction(e) {
         return toast('{{msg:imageSavedToTheOriginalConversation}}')
       }
       const inner = $('#threadInner')
+      if (S.current === 'main') clearBrief()
       $('.hero', inner)?.remove()
       inner.append(
         messageNode(
@@ -3726,14 +3937,7 @@ async function handleAction(e) {
     applyTheme()
     return
   }
-  if (act === 'dream-now') {
-    toast('{{msg:reviewingMemory}}')
-    const r = await api('dream', { method: 'POST', body: {} })
-    toast(r.result?.ok ? `{{msg:memoryReviewComplete}}${r.result.summary?.join('{{msg:listClause}}') ?? ''}` : `{{msg:memoryReviewFailed}}${r.result?.error ?? ''}`, !r.result?.ok)
-    await boot({ keep: true })
-    if (!$('#panelMemory').hidden) await renderMemoryPanel()
-    return
-  }
+  if (act === 'dream-now') return reviewMemory()
   if (act === 'save-core') {
     await api('memory/core', { method: 'PUT', body: { text: $('#coreEdit').value } })
     toast('{{msg:coreMemorySaved}}')
@@ -3845,6 +4049,7 @@ async function handleAction(e) {
     const word = prompt(`{{msg:thisWillPermanentlyClear}}{{msg:wordSpace}}${scope === 'all' ? '{{msg:allMemoryAndConversations}}' : '{{msg:allMemory}}'}{{msg:alongWithCommunicationPreferencesPeopleGoalsDrafts}}`)
     if (word !== 'WIPE') return
     const r = await api('memory/wipe', { method: 'POST', body: { confirm: 'WIPE', scope } })
+    clearBrief()
     COMMITMENTS.editor = null
     COMMITMENTS.items = []
     COMMITMENTS.preparations = []
@@ -4032,6 +4237,11 @@ $('#scrim').addEventListener('click', () => {
   else if (!matchMedia('(min-width: 861px)').matches && $('#app').dataset.sidebar === 'open') toggleSidebar()
 })
 document.addEventListener('keydown', (e) => {
+  if ($('#catchUp').open) return
+  if (e.key === 'Escape' && openMenus().length) {
+    if (!nativeMenus) closeMenus()
+    return
+  }
   const overlay = W.open ? $('#wizard') : !$('#drawer').hidden ? $('#drawer')
     : !matchMedia('(min-width: 861px)').matches && $('#app').dataset.sidebar === 'open' ? $('#sidebar') : null
   if (overlay) {
@@ -4043,7 +4253,7 @@ document.addEventListener('keydown', (e) => {
       return
     }
     if (e.key === 'Tab') {
-      const items = $$('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], [tabindex="0"]', overlay)
+      const items = $$('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), a[href], summary, [tabindex="0"]', overlay)
         .filter((el) => !el.hidden && el.tabIndex >= 0 && el.getClientRects().length)
       const first = items[0]
       const last = items.at(-1)
@@ -4082,12 +4292,13 @@ document.addEventListener('keydown', (e) => {
   if (meta && e.key.toLowerCase() === 'k') { e.preventDefault(); newChat() }
   if (meta && e.key === '/') { e.preventDefault(); toggleSidebar() }
   if (e.key === 'Escape') { if (!$('#drawer').hidden) closeDrawer(); else if (!matchMedia('(min-width: 861px)').matches && $('#app').dataset.sidebar === 'open') toggleSidebar(); else if (S.stream) stopReply() }
-  if (meta && e.shiftKey && e.key.toLowerCase() === 'd') { e.preventDefault(); document.querySelector('[data-action="dream-now"]')?.click() }
+  if (meta && e.shiftKey && e.key.toLowerCase() === 'd') { e.preventDefault(); reviewMemory().catch(err => toast(err.message, true)) }
   if (meta && e.key.toLowerCase() === 'm') { e.preventDefault(); openPanel('memory') }
   if (meta && e.shiftKey && e.key.toLowerCase() === 'p') { e.preventDefault(); document.querySelector('[data-action="polish"]')?.click() }
 })
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme)
 addEventListener('resize', () => {
+  closeMenus()
   syncScrim()
   autogrow()
   scrollBottom(false)
