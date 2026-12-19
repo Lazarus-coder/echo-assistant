@@ -310,6 +310,70 @@ try {
     for (const name of ['toString', 'constructor', '__proto__', 'not_a_tool']) await assert.rejects(registry.call(name, {}), /没有这个工具/)
   })
 
+  await test('large local MCP catalogs are paged, scoped to one turn and unavailable to remote or planning chats', async () => {
+    const cfg = await resetConfig({ maxToolRounds: 4 })
+    const run = await start()
+    const catalog = Array.from({ length: 50 }, (_, i) => ({ name: 'notes__read_' + i, description: 'Read a note' }))
+    const mcp = { tools: () => catalog, call: () => assert.fail('discovery must never call a server') }
+    const local = { cfg, conversationId: 'conv_test', allowLocalTools: true, mcp, run }
+    const names = (registry) => registry.defs.map((tool) => tool.function.name)
+    for (const override of [{ readOnly: true }, { allowLocalTools: false }, { run: null }]) {
+      const restricted = buildToolRegistry({ ...local, ...override })
+      assert.ok(!names(restricted).some((name) => /^(mcp_search|notes__)/.test(name)))
+      await assert.rejects(restricted.call('mcp_search', {}), /没有这个工具/)
+    }
+    for (const override of [{ mcp: { tools: () => catalog.slice(0, 2) } }, { maxRounds: 1 }]) {
+      const direct = names(buildToolRegistry({ ...local, ...override }))
+      assert.ok(direct.includes('notes__read_0') && !direct.includes('mcp_search'))
+    }
+    const registry = buildToolRegistry(local)
+    const search = async (args) => JSON.parse((await registry.call('mcp_search', args)).text)
+    await assert.rejects(registry.call('notes__read_0', {}), /没有这个工具/)
+    assert.equal((await search({})).nextOffset, 5)
+    assert.deepEqual((await search({ offset: 5 })).tools, catalog.slice(5, 10).map((t) => t.name))
+    await assert.rejects(registry.call('notes__read_0', {}), /没有这个工具/)
+    assert.equal(names(registry).filter((n) => n.startsWith('notes__')).length, 5)
+    assert.ok(!names(buildToolRegistry(local)).includes('notes__read_5'))
+    assert.deepEqual((await search({ query: 'missing' })).tools, [])
+    assert.ok(!names(registry).some((n) => n.startsWith('notes__')))
+    for (const args of [{ query: 2 }, { query: 'a'.repeat(161) }, { offset: -1 }, { offset: 1.5 }]) await assert.rejects(search(args), /offset/)
+    await assert.rejects(registry.call(['shell_exec'], {}))
+    await finish(run)
+  })
+
+  await test('MCP discovery sends selected schemas on the next model round and execution still needs exact approval', async () => {
+    await resetConfig({ maxToolRounds: 3 })
+    const conv = await store.createConversation()
+    const catalog = Array.from({ length: 24 }, (_, i) => ({ name: 'notes__item_' + i, description: 'Other tool' }))
+    const selected = { name: 'notes__schedule', description: 'Schedule a review', inputSchema: { type: 'object', properties: { day: { type: 'string' } }, required: ['day'] } }
+    const invoked = [], approvals = [], requests = []
+    const mcp = { tools: () => [...catalog, selected], async call(name, args) { invoked.push({ name, args }); return { text: 'scheduled' } } }
+    globalThis.fetch = async (_, options) => {
+      const body = JSON.parse(options.body)
+      requests.push(body)
+      if (requests.length === 1) return response({ calls: [{ id: 'discover', name: 'mcp_search', args: { query: 'NOTES review' } }] })
+      if (requests.length === 2) return response({ calls: [{ id: 'external', name: selected.name, args: { day: 'Monday' } }] })
+      return response({ content: 'Review scheduled for Monday.' })
+    }
+    const events = await within(collect(runTurn({ conversationId: conv.id, userText: 'Schedule the review', allowLocalTools: true, mcp,
+      onToolEvent(event) {
+        if (event.type !== 'tool_approval') return
+        approvals.push({ name: event.name, args: event.approval.args, before: invoked.length })
+        void harness.decideApproval(event.runId, event.approval.id, 'approve')
+      },
+    })))
+    assert.equal(events.at(-1).message.runStatus, 'completed')
+    assert.ok(requests[0].tools.some((t) => t.function.name === 'mcp_search'))
+    assert.doesNotMatch(JSON.stringify(requests[0].tools), /notes__|Other tool|Schedule a review/)
+    const offered = requests[1].tools.filter((t) => t.function.name.startsWith('notes__'))
+    assert.equal(offered.length, 1)
+    assert.deepEqual(offered[0].function.parameters, selected.inputSchema)
+    assert.deepEqual(approvals, [{ name: selected.name, args: { day: 'Monday' }, before: 0 }])
+    assert.deepEqual(invoked, [{ name: selected.name, args: { day: 'Monday' } }])
+    assertToolProtocol(requests.at(-1).messages)
+    await resetConfig()
+  })
+
   await test('approval cannot restore shell permission revoked while the prompt was pending', async () => {
     const cfg = await resetConfig()
     const requested = deferred()

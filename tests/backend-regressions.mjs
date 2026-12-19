@@ -178,6 +178,50 @@ try {
     await assert.rejects(webFetch('https://93.184.216.34/source', { maxBytes: 32 }), /大小预算/)
   })
 
+  await test('chat can open cited URLs and keeps distinct search and fetch links after a reload', async () => {
+    const cited = 'https://93.184.216.34/guide?year=2027&lang=en'
+    const extra = 'https://example.org/related'
+    const direct = 'https://93.184.216.34/table'
+    const requests = []
+    const conv = await store.createConversation()
+    try {
+      await saveConfig({ search: { enabled: true, order: ['gateway'], readPages: false } })
+      globalThis.fetch = async (url, options) => {
+        if (url.endsWith('/responses')) return Response.json({ output: [
+          { type: 'web_search_call', action: { sources: [{ url: extra }, { url: cited }, { url: 'http://127.0.0.1/private' }] } },
+          { type: 'message', content: [{ type: 'output_text', text: 'A guide.', annotations: [
+            { type: 'url_citation', url: cited, title: 'Guide' },
+            { type: 'url_citation', url: 'https://user:secret@example.org/' },
+            { type: 'url_citation', url: 'javascript:alert(1)' },
+            { type: 'file_citation', url: 'https://example.org/ignored' },
+          ] }] },
+        ] })
+        if (url === cited || url === direct) return new Response('<title>Reference table</title><p>Verified</p>', { headers: { 'content-type': 'text/html' } })
+        assert.equal(url, process.env.ECHO_BACKEND_TEST_URL + '/chat/completions')
+        requests.push(JSON.parse(options.body).messages)
+        const calls = requests.length === 1 ? [['web_search', { query: 'guide' }]]
+          : requests.length === 2 ? [['web_fetch', { url: cited }], ['web_fetch', { url: direct }]] : []
+        const delta = calls.length ? { tool_calls: calls.map(([name, args], index) => ({
+          index, id: name + index, function: { name, arguments: JSON.stringify(args) },
+        })) } : { content: 'Found the guide.' }
+        const frame = { choices: [{ delta, finish_reason: calls.length ? 'tool_calls' : 'stop' }] }
+        return streamingResponse(['data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n'])
+      }
+      const { events } = await collect(runTurn({ conversationId: conv.id, userText: 'Find the guide' }))
+      const result = requests[1].at(-1).content
+      assert.ok(result.includes(cited) && result.includes(extra))
+      assert.doesNotMatch(result, /secret|javascript:|ignored|private/)
+      assert.equal(events.at(-1).message.runStatus, 'completed')
+      const saved = (await store.getConversation(conv.id)).messages.at(-1)
+      assert.deepEqual(saved.sources, events.at(-1).sources)
+      assert.deepEqual(saved.sources.map((s) => s.url), [cited, extra, direct])
+      assert.equal(saved.sources[0].title, 'Guide')
+    } finally {
+      await saveConfig({ search: cfg.search })
+      globalThis.fetch = originalFetch
+    }
+  })
+
   await test('DeepSeek tool turns replay per-step reasoning only on their original BYOK connection', async () => {
     const previousUrl = process.env.ECHO_BACKEND_TEST_URL, previousKey = process.env.ECHO_BACKEND_TEST_KEY
     const base = 'https://api.deepseek.com/v1'
@@ -520,12 +564,12 @@ try {
     await store.appendMessage('main', { id: 'm_brief_proactive', role: 'assistant', proactive: true, content: '你不在时准备好的主动消息', createdAt: now })
     await store.writeState({
       commitments: [
-        { id: 'goal_brief_due', title: '签证预约', status: 'active', deadline: localToday, revision: 1, preparation: { state: 'ready' }, scope: {}, watch: {} },
+        { id: 'goal_brief_due', title: '签证预约', status: 'active', deadline: localToday, revision: 1, preparation: { state: 'ready', artifactId: 'prep_brief' }, scope: {}, watch: {} },
         { id: 'goal_brief_failed', title: '准备失败的目标', status: 'active', revision: 1, deadline: null, preparation: { state: 'failed', retryAt: now }, scope: {}, watch: {} },
         { id: 'goal_brief_tracked', title: '已接管的线索', status: 'active', revision: 1, preparation: { state: 'idle' }, candidateLoopId: 'loop_brief', scope: {}, watch: {} },
       ],
       preparations: [
-        { id: 'prep_brief', commitmentId: 'goal_brief_due', revision: 1, title: '草稿标题', delivery: { status: 'pending', expiresAt: new Date(Date.now() + 3600000).toISOString() }, createdAt: now },
+        { id: 'prep_brief', commitmentId: 'goal_brief_due', revision: 1, title: '草稿标题', verification: { passed: true }, delivery: { status: 'pending', expiresAt: new Date(Date.now() + 3600000).toISOString() }, createdAt: now },
         { id: 'expired', commitmentId: 'goal_brief_due', revision: 1, delivery: { status: 'pending', expiresAt: since } },
       ],
       dream: { loops: [{ id: 'loop_brief', topic: '已接管的线索', status: 'open' }, { id: 'loop_open', topic: '待接管的线索', status: 'open' }] },

@@ -25,8 +25,9 @@ try {
   const { getRelationships, saveRelationshipProfile, createRelationshipPerson } = await import('../lib/relationships.mjs')
   const { proactiveTick } = await import('../lib/proactive.mjs')
   const { ingestFrame, pendingBubbles } = await import('../lib/companion.mjs')
-  const { extractMemory, readObservations, ensureCore, saveCore, loadCore, appendObservation } = await import('../lib/memory.mjs')
-  const { buildGraph, loadGraph, queryGraph } = await import('../lib/graph.mjs')
+  const { extractMemory, readObservations, ensureCore, saveCore, loadCore, appendObservation, forgetById, applyOps } = await import('../lib/memory.mjs')
+  const { buildGraph, loadGraph, queryGraph, entitiesInQuery, entitySummary, graphStats } = await import('../lib/graph.mjs')
+  const { buildToolRegistry } = await import('../lib/tools.mjs')
   const { runDream } = await import('../lib/dream.mjs')
   const baseConfig = {
     upstream: { apiKeyEnv: 'ECHO_BACKGROUND_TEST_KEY', baseUrlEnv: 'ECHO_BACKGROUND_TEST_URL', defaultModel: 'mock', utilityModel: 'mock' },
@@ -181,7 +182,7 @@ try {
 
   await test('graph relations require actual source observations and matching evidence, with no invented links', async () => {
     await reset()
-    const observation = { id: 'observation_graph', status: 'active', kind: 'fact', source: 'message:main:graph_user', text: 'Lee works on Echo.' }
+    const observation = await appendObservation({ source: 'message:main:graph_user', text: 'Lee works on Echo.' })
     answer = async () => ({
       entities: [{ name: 'Lee', type: 'person' }, { name: 'Echo', type: 'project' }, { name: 'Invented', type: 'person' }],
       mentions: [{ entity: 'Lee', obs_id: observation.id }, { entity: 'Echo', obs_id: observation.id }, { entity: 'Invented', obs_id: 'missing' }],
@@ -201,6 +202,90 @@ try {
     assert.match(systemOf(requests[0]), /临时情绪.*第三方动机.*关系质量/)
     assert.match(userOf(requests[0]), /来源 message:main:graph_user/)
     assertNoPeople(requests[0])
+  })
+
+  await test('graph lookups keep surviving evidence and drop forgotten or edited sources without rebuilding', async () => {
+    await reset()
+    const older = await appendObservation({ text: 'Morgan works on Sunbird.' })
+    const newer = await appendObservation({ text: 'Morgan maintains Sunbird for PRIVATE_CLIENT.' })
+    const observations = [older, newer]
+    const entities = [{ name: 'Morgan' }, { name: 'Sunbird', aliases: ['PRIVATE_CLIENT'] }]
+    answer = async () => ({
+      entities,
+      mentions: entities.map(({ name }) => ({ entity: name, obs_id: newer.id })),
+      relations: observations.map((o) => ({ from: 'Morgan', to: 'Sunbird', type: 'works_on', obs_id: o.id, evidence: o.text })),
+    })
+    await buildGraph({ observations })
+    const tools = buildToolRegistry({ cfg: await loadConfig(), conversationId: 'main', searchMode: 'off' })
+    const lookup = () => tools.call('entity_lookup', { name: 'Morgan' })
+    assert.match((await lookup()).text, /PRIVATE_CLIENT/)
+    await forgetById(newer.id)
+    const remaining = await queryGraph('Morgan')
+    assert.equal(remaining.edges[0].evidence, older.text)
+    assert.deepEqual(remaining.obsIds, [older.id])
+    assert.doesNotMatch((await lookup()).text, /PRIVATE_CLIENT/)
+    assert.equal(await queryGraph('PRIVATE_CLIENT'), null)
+    await applyOps([{ op: 'UPDATE', id: older.id, text: 'Morgan left the Sunbird project.' }])
+    assert.deepEqual((await queryGraph('Morgan')).edges, [])
+    assert.doesNotMatch((await lookup()).text, /works on/)
+    await applyOps([{ op: 'UPDATE', id: older.id, text: 'Morgan is studying architecture.' }])
+    assert.deepEqual((await queryGraph('Morgan')).edges, [])
+    assert.doesNotMatch((await lookup()).text, /Sunbird/)
+    assert.equal(await queryGraph('Sunbird'), null)
+    assert.deepEqual(await entitiesInQuery('Sunbird'), [])
+    assert.ok(!(await entitySummary()).some((node) => node.name === 'Sunbird'))
+    assert.ok(!(await graphStats()).top.some((node) => node.name === 'Sunbird'))
+    assert.equal(requests.length, 1)
+  })
+
+  await test('a surviving alias replaces a forgotten name and a generic excerpt cannot connect unrelated facts', async () => {
+    await reset()
+    const canonical = await appendObservation({ text: 'PRIVATE_NAME is also known as Wren.' })
+    const person = await appendObservation({ text: 'Wren studies architecture.' })
+    const project = await appendObservation({ text: 'Juniper is open.' })
+    const link = await appendObservation({ text: 'Wren works on Juniper.' })
+    answer = async () => ({
+      entities: [{ name: 'PRIVATE_NAME', aliases: ['Wren'] }, { name: 'Juniper' }],
+      mentions: [{ entity: 'PRIVATE_NAME', obs_id: canonical.id }, { entity: 'PRIVATE_NAME', obs_id: person.id }, { entity: 'Juniper', obs_id: project.id }],
+      relations: [{ from: 'PRIVATE_NAME', to: 'Juniper', type: 'works_on', obs_id: link.id, evidence: 'works on' }],
+    })
+    await buildGraph({ observations: [canonical, person, project, link] })
+    const original = await queryGraph('PRIVATE_NAME')
+    await forgetById(canonical.id)
+    const surviving = await queryGraph('Wren')
+    assert.equal(surviving.node.id, original.node.id)
+    assert.equal(surviving.node.name, 'Wren')
+    assert.equal(surviving.edges[0].from, 'Wren')
+    assert.equal(await queryGraph('PRIVATE_NAME'), null)
+    await applyOps([{ op: 'UPDATE', id: link.id, text: 'Robbie works on bicycles.' }])
+    const current = await queryGraph('Wren')
+    assert.deepEqual(current.edges, [])
+    assert.deepEqual(current.obsIds, [person.id])
+    const tools = buildToolRegistry({ cfg: await loadConfig(), conversationId: 'main', searchMode: 'off' })
+    const lookup = await tools.call('entity_lookup', { name: 'Wren' })
+    assert.doesNotMatch(lookup.text, /PRIVATE_NAME|Juniper|bicycles/)
+    const views = await Promise.all([loadGraph(), graphStats(), entitySummary(), entitiesInQuery('Wren')])
+    assert.doesNotMatch(JSON.stringify(views), /PRIVATE_NAME/)
+  })
+
+  await test('graph keeps existing IDs and distinguishes English and Chinese names with the same byte prefix', async () => {
+    await reset()
+    const names = ['University of Tokyo', 'University of Oxford', '清华大学图书馆', '清华大学出版社']
+    const observations = await Promise.all(names.map((name) => appendObservation({ text: `Visit ${name}` })))
+    const id = 'e_' + Buffer.from(names[0].toLowerCase()).toString('hex').slice(0, 20)
+    const legacy = { id, name: names[0], obsIds: [observations[0].id], mentions: 1 }
+    await fs.writeFile(path.join(path.dirname(P.memoryObs), 'graph.json'), JSON.stringify({ nodes: [legacy], edges: [] }))
+    answer = async () => ({
+      entities: names.map((name) => ({ name })),
+      mentions: names.map((entity, i) => ({ entity, obs_id: observations[i].id })),
+    })
+    await buildGraph({ observations })
+    assert.equal((await queryGraph(names[0])).node.id, id)
+    assert.equal(new Set((await loadGraph()).nodes.map((node) => node.id)).size, names.length)
+    for (const [i, name] of names.entries()) {
+      assert.deepEqual((await queryGraph(name)).obsIds, [observations[i].id])
+      assert.deepEqual((await entitiesInQuery(name)).map((node) => node.name), [name])
+    }
   })
 
   await test('dream preserves evidence provenance and uses the existing consolidation plus graph calls', async () => {

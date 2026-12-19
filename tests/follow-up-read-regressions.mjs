@@ -31,6 +31,44 @@ const draft = {
 const read = (args) => buildToolRegistry({ cfg, conversationId: 'main', searchMode: 'off' }).call('follow_up_list', args)
 const originalFetch = globalThis.fetch
 try {
+  await test('all 30 open follow-ups are reachable before completed items within the tool response budget', async () => {
+    const open = Array.from({ length: 30 }, (_, i) => ({
+      ...goal, id: 'goal_' + i, title: 'A'.repeat(160), nextAction: 'B'.repeat(1200), status: i % 2 ? 'active' : 'paused',
+    }))
+    await writeState({ commitments: [...open, { ...goal, id: 'goal_done', status: 'done' }, { ...goal, id: 'goal_hidden', status: 'cancelled' }] })
+    let after
+    const seen = []
+    do {
+      const { text } = await read({ after })
+      assert.ok(text.length <= 8000)
+      seen.push(...[...text.matchAll(/\[(goal_\w+)\]/g)].map((m) => m[1]))
+      after = /after=(\S+)$/.exec(text)?.[1]
+    } while (after && seen.length < 40)
+    assert.deepEqual(seen, [...open.map((g) => g.id).reverse(), 'goal_done'])
+    assert.ok((await read({ id: 'goal_15' })).text.includes(open[15].nextAction))
+    await assert.rejects(read({ after: 'goal_hidden' }), /分页/)
+    await assert.rejects(read({ id: 'goal_15', after: 'goal_18' }), /分页/)
+    await assert.rejects(read({ cursor: 'prep_old:12' }), /目标 id/)
+  })
+
+  await test('catch-up keeps unanswered questions after delivery and only exposes the current, verified draft', async () => {
+    const delivered = { ...draft, delivery: { status: 'delivered' } }
+    const active = Array.from({ length: 5 }, (_, i) => ({ ...goal, id: 'goal_' + i, preparation: { state: 'ready', artifactId: 'prep_' + i } }))
+    const saved = active.map((entry, i) => ({ ...delivered, id: 'prep_' + i, commitmentId: entry.id }))
+    await writeState({ commitments: active, preparations: saved })
+    const before = await readState()
+    const results = (await returnBrief()).items.find((item) => item.kind === 'drafts')
+    assert.equal(results.drafts.length, 5)
+    assert.equal(results.drafts[0].question, draft.question)
+    assert.doesNotMatch(JSON.stringify(results), /PRIVATE_FULL_SOURCE|09:00/)
+    assert.deepEqual(await readState(), before)
+    for (const change of [{ answer: { text: 'Central' } }, { id: 'old_same_revision' }, { verification: { passed: false } },
+      { delivery: { status: 'reviewed' } }, { question: null }, { outcome: { signal: 'incorrect' } }]) {
+      await writeState({ commitments: [goal], preparations: [{ ...delivered, ...change }] })
+      assert.ok((await returnBrief()).items.every((item) => item.kind !== 'drafts'))
+    }
+  })
+
   await test('a chat can read its selected draft and source references without consuming a notification', async () => {
     const older = { ...draft, revision: 1, id: 'prep_old', content: 'OLD_DRAFT' }
     const unrelated = { ...draft, commitmentId: 'goal_other', content: 'UNRELATED_DRAFT' }
