@@ -113,6 +113,11 @@ try {
     }
   })
   const reservation = http.createServer()
+  const interrupted = {
+    id: randomUUID(), text: 'Interrupted draft', createdAt: new Date().toISOString(),
+    remindIn: { bundleId: 'test.Mail', name: 'Mail' }, preparation: { status: 'preparing' },
+  }
+  await fs.writeFile(path.join(dataDir, 'state.json'), JSON.stringify({ notes: [interrupted] }))
   await new Promise((resolve) => reservation.listen(0, '127.0.0.1', resolve))
   const port = reservation.address().port
   await new Promise((resolve) => reservation.close(resolve))
@@ -158,6 +163,8 @@ try {
         return Response.json({ choices: [{ message: { content: JSON.stringify(wording) } }] })
       }
       const scenario = body.messages.findLast((message) => message.role === 'user').content
+      // Cancellation may have arrived while the fake provider wrote its request log.
+      signal.throwIfAborted()
       if (scenario === 'STATUS:cancelled') return new Response(new ReadableStream({
         start(controller) { signal.addEventListener('abort', () => controller.error(signal.reason), { once: true }) },
       }))
@@ -192,6 +199,13 @@ try {
     await delay(30)
   }
   assert.ok(ready, `Fixture did not start: ${logs}`)
+
+  await test('an interrupted preparation preserves the reminder without replaying its model call at startup', async () => {
+    const { notes } = await (await fetch(base + '/api/notes')).json()
+    assert.deepEqual(notes, [{ ...interrupted, preparation: { status: 'failed' } }])
+    assert.deepEqual(await jsonLines(requestsFile), [])
+    assert.equal((await fetch(base + '/api/notes/' + interrupted.id, { method: 'DELETE', headers: { 'x-echo-request': 'echo' } })).status, 200)
+  })
 
   await test('installed app serves chat and uses the credentials and data in Application Support', async () => {
     assert.equal((await fetch(`${base}/`)).status, 200)

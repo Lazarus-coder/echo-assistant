@@ -726,6 +726,52 @@ function noteReminderHtml(note) {
   </div>`
 }
 
+function notePreparationHtml({ id, preparation: prep }) {
+  if (!prep) return ''
+  if (prep.status === 'preparing') return `<div class="note-preparing row">
+    <span class="small muted" role="status" id="note-progress-${esc(id)}">{{html:notePreparing}}</span>
+    <button type="button" class="btn small ghost right" data-action="refresh-note-preparation" data-id="${esc(id)}"
+      aria-describedby="note-progress-${esc(id)}">{{html:refresh}}</button>
+  </div>`
+  if (prep.status === 'failed') return '<div class="note-preparing small muted" role="status">{{html:notePreparationFailed}}</div>'
+  if (prep.status !== 'ready' || typeof prep.text !== 'string' || !prep.text.trim()) return ''
+  const label = prep.kind === 'checklist' ? '{{html:noteChecklist}}' : prep.kind === 'question' ? '{{html:noteQuestion}}' : '{{html:noteDraft}}'
+  return `<details class="fold note-prepared"><summary id="note-result-${esc(id)}">${label}</summary>
+    <div class="fold-body">
+      <p class="note-prepared-text" dir="auto">${esc(prep.text)}</p>
+      <div class="row">
+        <button type="button" class="btn small" data-action="copy-note-preparation" aria-describedby="note-result-${esc(id)}">{{html:copy}}</button>
+        <span class="small muted" role="status"></span>
+      </div>
+    </div>
+  </details>`
+}
+
+async function refreshNotePreparation(btn, afterStop = false) {
+  const dialog = $('#localNotes')
+  const current = () => dialog.open && btn.isConnected && S.boot?.localTools
+  if ((btn.disabled && !afterStop) || !current()) return
+  const article = btn.closest('article')
+  const focused = document.activeElement === btn
+  btn.disabled = true
+  // A stop can race a manual refresh. Only the latest read may update this row.
+  const request = btn.refreshRequest = api(`notes/${encodeURIComponent(btn.dataset.id)}`)
+  const note = (await request.catch(() => null))?.note
+  if (!current() || btn.refreshRequest !== request) return
+  delete btn.refreshRequest
+  btn.disabled = false
+  const row = btn.closest('.note-preparing')
+  if (note?.id !== btn.dataset.id) {
+    $('[role="status"]', row).textContent = '{{msg:notesUnavailable}}'
+  } else {
+    if (!note.remindIn) $('.note-reminder', article)?.remove()
+    row.outerHTML = notePreparationHtml(note)
+  }
+  if (focused && [btn, dialog, document.body].includes(document.activeElement)) {
+    $('.note-prepared summary, .note-preparing button, [data-action="use-note"]', article)?.focus()
+  }
+}
+
 async function stopNoteReminder(btn) {
   const dialog = $('#localNotes')
   const current = () => dialog.open && btn.isConnected && S.boot?.localTools
@@ -744,7 +790,12 @@ async function stopNoteReminder(btn) {
     const target = stopped ? $('[data-action="use-note"]', btn.closest('article')) : btn
     target?.focus()
   }
-  if (stopped) btn.closest('.note-reminder').remove()
+  if (stopped) {
+    const pending = $('[data-action="refresh-note-preparation"]', btn.closest('article'))
+    btn.closest('.note-reminder').remove()
+    // Work that finished just before the stop is still available.
+    if (pending) await refreshNotePreparation(pending, true)
+  }
 }
 
 async function showNotes() {
@@ -763,6 +814,7 @@ async function showNotes() {
     list.innerHTML = notes.map(n => `<article>
       <p class="note-body" dir="auto">${esc(n.text)}</p>
       ${noteReminderHtml(n)}
+      ${notePreparationHtml(n)}
       <div class="row"><time class="small muted">${fmtTime(n.createdAt)}</time>
         <button class="btn small ghost right" data-action="delete-note" data-id="${esc(n.id)}">{{html:delete}}</button>
         <button class="btn small" data-action="use-note">{{html:addToDraft}}</button>
@@ -4055,6 +4107,17 @@ async function handleAction(e) {
   }
   if (act === 'notes') return showNotes()
   if (act === 'stop-note-reminder') return stopNoteReminder(btn)
+  if (act === 'refresh-note-preparation') return refreshNotePreparation(btn)
+  if (act === 'copy-note-preparation') {
+    if (!S.boot?.localTools || !$('#localNotes').open || !btn.isConnected) return
+    const result = btn.closest('.note-prepared')
+    const status = $('[role="status"]', result)
+    try {
+      await navigator.clipboard.writeText($('.note-prepared-text', result).textContent)
+      status.textContent = '{{msg:copied}}'
+    } catch { status.textContent = '{{msg:copyFailedSelectTheTextAndCopy}}' }
+    return
+  }
   if (act === 'delete-note') {
     if (btn.disabled || !S.boot?.localTools || !confirm('{{msg:deleteNoteConfirm}}')) return
     btn.disabled = true

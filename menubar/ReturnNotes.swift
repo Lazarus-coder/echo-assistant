@@ -8,8 +8,24 @@ final class ReturnNotes: NSPanel {
         var path: String { "notes/" + id.uuidString.lowercased() }
     }
     private struct Index: Decodable { let reminders: [Reminder]; let canPrompt: Bool }
+    private struct Preparation: Decodable {
+        let status: String
+        let kind: String?
+        let text: String?
+
+        var ready: String? {
+            guard status == "ready", ["draft", "checklist", "question"].contains(kind ?? ""),
+                  let text, (1...1200).contains(text.utf16.count) else { return nil }
+            return text
+        }
+    }
     private struct Result: Decodable {
-        struct Note: Decodable { let id: UUID; let remindIn: NoteTarget?; let text: String }
+        struct Note: Decodable {
+            let id: UUID
+            let remindIn: NoteTarget?
+            let text: String
+            let preparation: Preparation?
+        }
         let note: Note
     }
     private struct Receipt: Decodable { let ok: Bool }
@@ -26,6 +42,7 @@ final class ReturnNotes: NSPanel {
     private var expires = Date.distantPast
     private var needsRefresh = true
     private var failed = false
+    private var opened: Result.Note?
 
     private let mark = NSImageView()
     let heading = NSTextField(labelWithString: "")
@@ -33,6 +50,7 @@ final class ReturnNotes: NSPanel {
     private let scroll = NSScrollView()
     let primary = NSButton()
     let later = NSButton()
+    let copyButton = NSButton()
 
     init(canShow: @escaping () -> Bool, willShow: @escaping () -> Void) {
         self.canShow = canShow
@@ -55,7 +73,6 @@ final class ReturnNotes: NSPanel {
         card.layer?.cornerRadius = 16
         card.layer?.masksToBounds = true
         contentView = card
-        mark.image = NSImage(systemSymbolName: "note.text", accessibilityDescription: "Echo")
         mark.symbolConfiguration = .init(pointSize: 19, weight: .medium)
         mark.contentTintColor = .systemTeal
         heading.font = .systemFont(ofSize: 15, weight: .semibold)
@@ -71,16 +88,18 @@ final class ReturnNotes: NSPanel {
         note.textContainer?.widthTracksTextView = true
         note.autoresizingMask = .width
         scroll.documentView = note
-        for button in [primary, later] {
+        for button in [primary, later, copyButton] {
             button.bezelStyle = .rounded
             button.target = self
         }
         later.isBordered = false
         later.contentTintColor = .secondaryLabelColor
         later.action = #selector(postpone)
+        copyButton.action = #selector(copyResult)
+        copyButton.isHidden = true
         primary.action = #selector(performAction)
         primary.bezelColor = .controlAccentColor
-        for view in [mark, heading, scroll, later, primary] { card.addSubview(view) }
+        for view in [mark, heading, scroll, later, primary, copyButton] { card.addSubview(view) }
     }
 
     private func fetch<T: Decodable>(_ path: String, delete: Bool = false) async -> T? {
@@ -153,17 +172,23 @@ final class ReturnNotes: NSPanel {
 
     @objc func dismiss() {
         visit?.cancel()
+        clearNote()
         timer?.invalidate()
         timer = nil
         if isVisible { orderOut(nil) }
         queue.removeAll()
-        note.string = ""
     }
 
     override func cancelOperation(_ sender: Any?) { dismiss() }
 
-    private func showBanner() {
+    private func clearNote() {
+        opened = nil
         note.string = ""
+        copyButton.isHidden = true
+    }
+
+    private func showBanner() {
+        clearNote()
         failed = false
         expires = Date().addingTimeInterval(18)
         primary.isEnabled = true
@@ -173,15 +198,25 @@ final class ReturnNotes: NSPanel {
 
     @objc private func postpone() {
         if note.string.isEmpty || queue.count <= 1 { dismiss(); return }
+        visit?.cancel()
         queue.removeFirst()
         showBanner()
+    }
+
+    @objc private func copyResult() { copyPreparedText(to: .general) }
+
+    func copyPreparedText(to board: NSPasteboard) {
+        guard isVisible, isHere, let text = opened?.preparation?.ready else { return }
+        board.clearContents()
+        if board.setString(text, forType: .string) { copyButton.title = menuText("Copied") }
     }
 
     @objc private func performAction() {
         guard let first = queue.first, isHere, primary.isEnabled else { dismiss(); return }
         primary.isEnabled = false
         expires = Date().addingTimeInterval(18)
-        if !note.string.isEmpty {
+        if opened != nil {
+            visit?.cancel()
             // A confirmed Done must finish even if the user immediately changes apps.
             later.isEnabled = false
             Task {
@@ -202,28 +237,59 @@ final class ReturnNotes: NSPanel {
             return
         }
         visit = Task {
-            let result: Result? = await fetch(first.path)
-            guard !Task.isCancelled else { return }
-            guard isHere else { dismiss(); return }
-            primary.isEnabled = true
-            if let body = result?.note {
+            // Only refresh a pending result while the user is reading this specific note.
+            for delay in [0, 1, 2, 4, 8, 10, 10, 11] {
+                if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+                guard !Task.isCancelled, queue.first == first, isHere else { return }
+                let result: Result? = await fetch(first.path)
+                guard !Task.isCancelled, queue.first == first else { return }
+                guard isHere else { dismiss(); return }
+                primary.isEnabled = true
+                guard let body = result?.note else {
+                    if opened == nil { failed = true; updateLanguage() } else { dismiss() }
+                    return
+                }
                 guard body.id == first.id, body.remindIn == first.remindIn,
                       (1...4000).contains(body.text.utf16.count) else { dismiss(); return }
-                note.string = body.text
-                expires = Date().addingTimeInterval(120)
+                let pending = body.preparation?.status == "preparing"
+                if pending && opened != nil { continue }
+                opened = body
+                if delay == 0 { expires = Date().addingTimeInterval(120) }
                 failed = false
-            } else { failed = true }
-            updateLanguage()
+                updateLanguage()
+                if !pending { return }
+            }
         }
+    }
+
+    private func renderNote(_ body: Result.Note, app: String) {
+        let normal: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.labelColor]
+        let caption: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: NSColor.secondaryLabelColor]
+        let text = NSMutableAttributedString()
+        if let preparation = body.preparation, let answer = preparation.ready {
+            let label = preparation.kind == "draft" ? "Echo’s draft · %@" : preparation.kind == "checklist" ? "Echo’s checklist · %@" : "Echo’s question · %@"
+            if !failed { heading.stringValue = menuText(label, app) }
+            text.append(NSAttributedString(string: answer + "\n\n", attributes: normal))
+            text.append(NSAttributedString(string: menuText("Your note") + "\n", attributes: caption))
+        }
+        text.append(NSAttributedString(string: body.text, attributes: normal))
+        if let prep = body.preparation, prep.ready == nil {
+            let status = menuText(prep.status == "preparing" ? "Echo is preparing this…" : "Echo couldn’t prepare this. Your note is saved.")
+            text.append(NSAttributedString(string: "\n\n" + status, attributes: caption))
+        }
+        note.textStorage?.setAttributedString(text)
     }
 
     func updateLanguage() {
         guard let first = queue.first else { return }
-        let hidden = note.string.isEmpty
+        let hidden = opened == nil
         let name = first.remindIn.name
         heading.stringValue = failed ? menuText(hidden ? "Couldn’t load this note" : "Couldn’t stop this reminder")
             : queue.count == 1 ? menuText("A note for %@", name) : menuText("%@ notes for %@", queue.count, name)
         heading.textColor = failed ? .systemRed : .labelColor
+        if let opened { renderNote(opened, app: name) }
+        copyButton.isHidden = opened?.preparation?.ready == nil
+        mark.image = NSImage(systemSymbolName: copyButton.isHidden ? "note.text" : "sparkles", accessibilityDescription: "Echo")
         title = heading.stringValue
         later.title = menuText(!hidden && queue.count > 1 ? "Skip for now" : "Next time")
         primary.title = menuText(hidden ? "Show note" : "Done")
@@ -232,15 +298,19 @@ final class ReturnNotes: NSPanel {
         primary.sizeToFit()
         later.sizeToFit()
         primary.setFrameOrigin(NSPoint(x: 324 - primary.frame.width, y: 10))
+        copyButton.title = menuText(opened?.preparation?.kind == "draft" ? "Copy draft" : "Copy text")
+        copyButton.sizeToFit()
+        copyButton.setFrameOrigin(NSPoint(x: primary.frame.minX - copyButton.frame.width - 7, y: 10))
         later.setFrameOrigin(NSPoint(x: 19, y: round(primary.frame.midY - later.frame.height / 2)))
         scroll.isHidden = hidden
-        scroll.frame = NSRect(x: 20, y: 52, width: 296, height: 150)
+        let maxHeight: CGFloat = copyButton.isHidden ? 150 : 250
+        scroll.frame = NSRect(x: 20, y: 52, width: 296, height: maxHeight)
         note.setFrameSize(scroll.contentSize)
         var height: CGFloat = 94
         if !hidden, let layout = note.layoutManager, let container = note.textContainer {
             layout.ensureLayout(for: container)
             let textHeight = ceil(layout.usedRect(for: container).height)
-            let visible = min(150, max(22, textHeight))
+            let visible = min(maxHeight, max(22, textHeight))
             scroll.setFrameSize(NSSize(width: 296, height: visible))
             note.setFrameSize(NSSize(width: scroll.contentSize.width, height: max(visible, textHeight)))
             note.scrollToBeginningOfDocument(nil)

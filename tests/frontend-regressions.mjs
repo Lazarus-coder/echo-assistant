@@ -1097,7 +1097,8 @@ test('local notes render as text and only append to an editable draft on request
   h.context.fetch = async (path, init) => {
     reads.push([path, init.method])
     return Response.json({ notes: [
-      { id: crypto.randomUUID(), text, remindIn: { bundleId: 'private.bundle', name: 'Safari <img> $&' } },
+      { id: crypto.randomUUID(), text, remindIn: { bundleId: 'private.bundle', name: 'Safari <img> $&' },
+        preparation: { status: 'ready', kind: 'draft', text: 'Prepared <img>\n**plain text**' } },
       { id: crypto.randomUUID(), text: 'No reminder' },
     ] })
   }
@@ -1109,11 +1110,13 @@ test('local notes render as text and only append to an editable draft on request
   await h.run('showNotes()')
   assert.match(list.body.innerHTML, /&lt;img/)
   assert.match(list.body.innerHTML, /Next time in <bdi>Safari &lt;img&gt; \$&amp;<\/bdi>/)
+  assert.match(list.body.innerHTML, /<details class="fold note-prepared"><summary[^>]*>Draft from Echo<\/summary>/)
+  assert.ok(list.body.innerHTML.includes('Prepared &lt;img&gt;\n**plain text**'))
   assert.equal((list.body.innerHTML.match(/data-action="stop-note-reminder"/g) ?? []).length, 1)
   assert.doesNotMatch(list.body.innerHTML, /<img|private\.bundle/)
   h.get('#input').value = 'Existing draft'
   const button = { dataset: { action: 'use-note' }, closest: () => ({ querySelector: selector => {
-    assert.equal(selector, '.note-body', 'the reminder and app name are outside the draft text')
+    assert.equal(selector, '.note-body', 'the app name and prepared result are outside the draft text')
     return { textContent: text }
   } }) }
   h.context.event = { target: { closest: () => button } }
@@ -1132,13 +1135,105 @@ function reminderFixture(language = 'en') {
   const reminder = element(), useNote = element(), button = element()
   button.dataset = { action: 'stop-note-reminder', id: crypto.randomUUID() }
   button.isConnected = true
-  button.closest = selector => selector === '.note-reminder' ? reminder : {
+  const article = {
     querySelector: s => s === '[data-action="use-note"]' ? useNote : null,
   }
+  button.closest = selector => selector === '.note-reminder' ? reminder : article
   h.document.activeElement = button
   h.context.event = { target: { closest: () => button } }
-  return { h, dialog, button, reminder, useNote, click: () => h.run('handleAction(event)') }
+  return { h, dialog, button, article, reminder, useNote, click: () => h.run('handleAction(event)') }
 }
+
+test('prepared notes show localized labels and copy only the plain result, never a chat draft', async () => {
+  for (const language of ['en', 'zh-CN']) {
+    const { h, button, click } = reminderFixture(language)
+    const text = 'Only this text\n<script>literal</script>'
+    const render = (status, kind) => {
+      h.context.note = { id: 'a', preparation: { status, kind, text } }
+      return h.run('notePreparationHtml(note)')
+    }
+    assert.match(render('ready', 'checklist'), language === 'en' ? /Checklist from Echo/ : /Echo 准备的清单/)
+    assert.match(render('ready', 'question'), language === 'en' ? /Question from Echo/ : /Echo 准备的问题/)
+    assert.match(render('ready', 'draft'), /data-action="copy-note-preparation"/)
+    assert.match(render('preparing'), /data-action="refresh-note-preparation"/)
+    assert.match(render('failed'), language === 'en' ? /couldn’t prepare/ : /未能/)
+    for (const status of ['preparing', 'failed', 'unknown']) assert.doesNotMatch(render(status), /Only this text|copy-note-preparation/)
+    const status = element()
+    button.dataset.action = 'copy-note-preparation'
+    button.closest = () => ({ querySelector: s => s === '.note-prepared-text' ? { textContent: text } : status })
+    let copied
+    h.context.navigator = { clipboard: { writeText: async value => { copied = value } } }
+    await click()
+    assert.equal(copied, text)
+    assert.match(status.textContent, language === 'en' ? /Copied/ : /已复制/)
+    h.context.navigator.clipboard.writeText = async () => { throw new Error('denied') }
+    await click()
+    assert.match(status.textContent, language === 'en' ? /Select the text/ : /选中文字/)
+    assert.equal(h.storage.size, 0)
+  }
+})
+
+function pendingNoteFixture() {
+  const fixture = reminderFixture()
+  const { h, button, article, reminder, useNote } = fixture
+  const row = element(), refresh = element(), status = element()
+  refresh.isConnected = true
+  refresh.dataset = { action: 'refresh-note-preparation', id: button.dataset.id }
+  refresh.closest = selector => selector === 'article' ? article : row
+  row.querySelector = () => status
+  article.querySelector = selector => selector === '[data-action="refresh-note-preparation"]' ? refresh
+    : selector === '.note-reminder' ? reminder : useNote
+  h.get('#noteText').value = 'Keep my unsaved note'
+  h.context.refreshEvent = { target: { closest: () => refresh } }
+  return { ...fixture, row, status, refresh, read: () => h.run('handleAction(refreshEvent)') }
+}
+
+test('refreshing a pending note retries a single read and ignores late results after closing', async () => {
+  const { h, dialog, refresh, read, row, status } = pendingNoteFixture()
+  const calls = []
+  h.context.fetch = async (path, request) => {
+    calls.push([path, request.method])
+    if (calls.length === 1) return Response.json({}, { status: 503 })
+    return Response.json({ note: { id: refresh.dataset.id, preparation: { status: 'ready', text: 'New result' } } })
+  }
+  await Promise.all([read(), read()])
+  assert.match(status.textContent, /Couldn’t load/)
+  assert.equal(refresh.disabled, false)
+  await read()
+  const expected = ['/api/notes/' + refresh.dataset.id, 'GET']
+  assert.deepEqual(calls, [expected, expected])
+  assert.match(row.outerHTML, /New result/)
+  assert.equal(h.get('#noteText').value, 'Keep my unsaved note')
+  row.outerHTML = 'Other note'
+  const late = read()
+  dialog.open = false
+  await late
+  assert.equal(row.outerHTML, 'Other note')
+})
+
+test('stopping pending work wins over a stale refresh and keeps any result completed before cancellation', async () => {
+  for (const ready of [true, false]) {
+    const { h, button, click, read, reminder, row } = pendingNoteFixture()
+    const path = '/api/notes/' + button.dataset.id
+    let finish
+    const calls = []
+    h.context.fetch = (url, request) => {
+      calls.push([url, request.method])
+      if (calls.length === 1) return new Promise(resolve => { finish = resolve })
+      if (request.method === 'DELETE') return Response.json({ ok: true })
+      return Response.json({ note: { id: button.dataset.id, preparation: ready ? { status: 'ready', text: 'Just ready' } : undefined } })
+    }
+    const stale = read()
+    await click()
+    finish(Response.json({ note: { id: button.dataset.id, preparation: { status: 'preparing' } } }))
+    await stale
+    assert.deepEqual(calls, [[path, 'GET'], [path + '/reminder', 'DELETE'], [path, 'GET']])
+    assert.ok(reminder.removed)
+    if (ready) assert.match(row.outerHTML, /Just ready/)
+    else assert.equal(row.outerHTML, '')
+    assert.equal(h.get('#noteText').value, 'Keep my unsaved note')
+  }
+})
 
 test('stopping a local app reminder is retryable, preserves the note and returns keyboard focus to its draft action', async () => {
   for (const language of ['en', 'zh-CN']) {

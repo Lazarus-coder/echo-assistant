@@ -7,6 +7,7 @@ private final class Notes: URLProtocol {
     static let text = "Check the renewal price before paying."
     static var canPrompt = true
     static var failDelete = false
+    static var preparation: [String: String]?
     static var indexes = 0, reads = 0, stops = 0
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -22,7 +23,9 @@ private final class Notes: URLProtocol {
             result = ["canPrompt": Self.canPrompt, "reminders": Self.ids.map { ["id": $0, "remindIn": Self.target] as [String: Any] }]
         case ("GET", "/api/notes/" + url.lastPathComponent) where Self.ids.contains(url.lastPathComponent):
             Self.reads += 1
-            result = ["note": ["id": url.lastPathComponent, "remindIn": Self.target, "text": Self.text] as [String: Any]]
+            var note: [String: Any] = ["id": url.lastPathComponent, "remindIn": Self.target, "text": Self.text]
+            note["preparation"] = Self.preparation
+            result = ["note": note]
         case ("DELETE", let path) where path.hasSuffix("/reminder"):
             let id = url.deletingLastPathComponent().lastPathComponent
             precondition(path == "/api/notes/" + id + "/reminder" && Self.ids.contains(id))
@@ -140,12 +143,48 @@ struct ReturnNotesTest {
         wait { Notes.stops == 3 && Notes.ids == [deferred] }
         run(0.2)
         precondition(!panel.isVisible && panel.note.string.isEmpty)
+        let draft = "Could you confirm the renewal price?"
+        Notes.preparation = ["status": "preparing"]
+        let reads = Notes.reads
+        comeBack()
+        wait { panel.isVisible }
+        precondition(Notes.reads == reads && panel.copyButton.isHidden && panel.note.string.isEmpty)
+        panel.primary.performClick(nil)
+        wait { panel.note.string.contains("preparing") }
+        precondition(panel.note.string.contains(Notes.text) && panel.copyButton.isHidden)
+        Notes.preparation = ["status": "ready", "kind": "draft", "text": draft]
+        wait { panel.note.string.contains(draft) }
+        precondition(panel.note.string.contains(Notes.text) && panel.heading.stringValue == "Echo’s draft · Safari")
+        precondition(panel.copyButton.title == "Copy draft" && !panel.copyButton.isHidden)
+        precondition(panel.later.frame.maxX < panel.copyButton.frame.minX)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        panel.copyPreparedText(to: board)
+        precondition(board.string(forType: .string) == draft)
+        controller.applyProfileLanguage(["ok": true, "language": "zh-CN"])
+        precondition(panel.heading.stringValue == "Echo 的草稿 · Safari" && panel.note.string.contains("你的随手记"))
+        controller.applyProfileLanguage(["ok": true, "language": "en"])
+        panel.checkVisit(now: Date().addingTimeInterval(121))
+        precondition(!panel.isVisible && panel.note.string.isEmpty && panel.copyButton.isHidden && Notes.stops == 3)
+        board.clearContents()
+        panel.copyPreparedText(to: board)
+        precondition(board.string(forType: .string) == nil)
+        Notes.preparation = ["status": "failed"]
         comeBack()
         wait { panel.isVisible }
         panel.primary.performClick(nil)
-        wait { panel.note.string == Notes.text }
-        panel.checkVisit(now: Date().addingTimeInterval(121))
-        precondition(!panel.isVisible && panel.note.string.isEmpty && Notes.stops == 3)
+        wait { panel.note.string.contains("couldn’t prepare") }
+        precondition(panel.note.string.contains(Notes.text) && panel.copyButton.isHidden)
+        panel.dismiss()
+        Notes.preparation = ["status": "preparing"]
+        comeBack()
+        wait { panel.isVisible }
+        panel.primary.performClick(nil)
+        wait { panel.note.string.contains("preparing") }
+        change("org.example.Other")
+        let afterDismissal = Notes.reads
+        run(1.2)
+        precondition(panel.note.string.isEmpty && Notes.reads == afterDismissal)
         // A change to the server's revision also invalidates a hidden panel.
         Notes.ids.removeAll()
         panel.refresh(force: true)

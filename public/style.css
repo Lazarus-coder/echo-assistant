@@ -187,6 +187,8 @@ main.main { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-
 #noteList p { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; margin: 0 0 10px; }
 #noteList .note-reminder { margin-bottom: 8px; padding: 3px 4px 3px 10px; border-radius: 9px; background: var(--accent-soft); color: var(--accent); }
 #noteList .note-reminder span { flex: 1 1 10em; overflow-wrap: anywhere; }
+#noteList .note-preparing { margin-bottom: 8px; }
+#noteList .note-prepared-text { padding-top: 8px; line-height: 1.55; }
 #catchUp h3 { margin: 20px 0 4px; font-size: 13px; color: var(--muted); }
 #catchUpBody { margin: 10px 0 18px; font-size: 14px; }
 .catch-row { display: grid; gap: 2px; width: 100%; position: relative; text-align: left; overflow-wrap: anywhere; border: 0; border-bottom: 1px solid var(--border); background: none; padding: 12px 22px 12px 0; cursor: pointer; }

@@ -230,17 +230,21 @@ struct NoteTarget: Codable, Equatable {
 final class QuickNotePanel: NSPanel, NSTextViewDelegate {
     let editor = NSTextView()
     let saveButton = NSButton()
-    let status = NSTextField(labelWithString: "")
-    let targetPicker = NSPopUpButton(frame: NSRect(x: 13, y: 46, width: 266, height: 26), pullsDown: false)
+    let status = NSTextField(wrappingLabelWithString: "")
+    let targetPicker = NSPopUpButton(frame: NSRect(x: 13, y: 46, width: 240, height: 26), pullsDown: false)
+    let prepareButton = NSButton(checkboxWithTitle: "", target: nil, action: nil)
+    let prepareDisclosure = NSTextField(wrappingLabelWithString: "")
     var onSaved: (() -> Void)?
     private var target: NoteTarget? { targetPicker.selectedItem?.representedObject as? NoteTarget }
+    private var approvedTarget: NoteTarget?
+    private let scroll = NSScrollView(frame: NSRect(x: 16, y: 80, width: 438, height: 144))
     private let notesButton = NSButton()
-    private var pending: (id: String, text: String, target: NoteTarget?)?
+    private var pending: (id: String, text: String, target: NoteTarget?, prepare: Bool)?
     private var failure: String?
     private var text: String { editor.string.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     init() {
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 470, height: 218),
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 470, height: 236),
                    styleMask: [.titled, .closable, .nonactivatingPanel], backing: .buffered, defer: false)
         isReleasedWhenClosed = false
         isRestorable = false
@@ -248,7 +252,6 @@ final class QuickNotePanel: NSPanel, NSTextViewDelegate {
         hidesOnDeactivate = false
         collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         animationBehavior = .none
-        let scroll = NSScrollView(frame: NSRect(x: 16, y: 80, width: 438, height: 126))
         scroll.hasVerticalScroller = true
         scroll.wantsLayer = true
         scroll.layer?.cornerRadius = 8
@@ -273,7 +276,11 @@ final class QuickNotePanel: NSPanel, NSTextViewDelegate {
         shortcut.font = .systemFont(ofSize: 12)
         shortcut.textColor = .secondaryLabelColor
         shortcut.sizeToFit()
-        shortcut.setFrameOrigin(NSPoint(x: 284, y: 52))
+        shortcut.setFrameOrigin(NSPoint(x: 259, y: 52))
+        prepareButton.target = self
+        prepareButton.action = #selector(togglePreparation)
+        prepareDisclosure.font = .systemFont(ofSize: 12)
+        prepareDisclosure.frame = NSRect(x: 16, y: 78, width: 438, height: 49)
         notesButton.target = self
         notesButton.action = #selector(openNotes)
         notesButton.isBordered = false
@@ -285,7 +292,7 @@ final class QuickNotePanel: NSPanel, NSTextViewDelegate {
         saveButton.keyEquivalentModifierMask = .command
         saveButton.bezelColor = .controlAccentColor
         status.font = .systemFont(ofSize: 12)
-        for view in [scroll, targetPicker, shortcut, notesButton, status, saveButton] { contentView?.addSubview(view) }
+        for view in [scroll, prepareDisclosure, targetPicker, shortcut, prepareButton, notesButton, status, saveButton] { contentView?.addSubview(view) }
         updateLanguage()
     }
 
@@ -325,6 +332,12 @@ final class QuickNotePanel: NSPanel, NSTextViewDelegate {
         makeFirstResponder(editor)
     }
 
+    @objc private func togglePreparation() {
+        approvedTarget = prepareButton.state == .on ? target : nil
+        failure = nil
+        updateStatus()
+    }
+
     func updateLanguage() {
         title = menuText("Quick Note")
         editor.setAccessibilityLabel(title)
@@ -334,12 +347,13 @@ final class QuickNotePanel: NSPanel, NSTextViewDelegate {
             item.title = menuText("%@ (current app)", app.name)
         }
         updateTargetDisplay()
+        prepareButton.title = menuText("Prepare for me") + "   ⇧⌘P"
+        prepareButton.setAccessibilityLabel(menuText("Prepare for me"))
+        prepareButton.sizeToFit()
+        prepareButton.setFrameOrigin(NSPoint(x: 454 - prepareButton.frame.width, y: 51))
+        prepareDisclosure.stringValue = menuText("On save, your configured model receives this note, the app name and any tone or support settings for a draft, checklist or question. It may run remotely. If no model is set, Echo tries Apple’s on-device model.")
         notesButton.title = menuText("Notes on this Mac")
-        saveButton.title = menuText("Save  ⌘↩")
         notesButton.sizeToFit()
-        notesButton.setFrameOrigin(NSPoint(x: 454 - notesButton.frame.width, y: 50))
-        saveButton.sizeToFit()
-        saveButton.setFrameOrigin(NSPoint(x: 460 - saveButton.frame.width, y: 9))
         updateStatus()
     }
 
@@ -350,12 +364,28 @@ final class QuickNotePanel: NSPanel, NSTextViewDelegate {
 
     private func updateStatus() {
         let length = text.utf16.count
+        if length == 0 || approvedTarget != target { approvedTarget = nil }
+        let prepare = approvedTarget != nil
+        prepareButton.state = prepare ? .on : .off
+        prepareButton.isEnabled = editor.isEditable && target != nil && length > 0
+        prepareButton.toolTip = target == nil || length == 0 ? menuText("Enter a note and choose an app first.") : prepareDisclosure.stringValue
+        prepareButton.setAccessibilityHelp(prepareButton.toolTip)
+        if prepareDisclosure.isHidden == prepare {
+            prepareDisclosure.isHidden = !prepare
+            scroll.frame = NSRect(x: 16, y: prepare ? 135 : 80, width: 438, height: prepare ? 89 : 144)
+            editor.scrollRangeToVisible(editor.selectedRange())
+        }
+        saveButton.title = menuText(prepare ? "Save & prepare  ⌘↩" : "Save  ⌘↩")
+        saveButton.sizeToFit()
+        saveButton.setFrameOrigin(NSPoint(x: 460 - saveButton.frame.width, y: 9))
+        notesButton.setFrameOrigin(NSPoint(x: saveButton.frame.minX - notesButton.frame.width - 14, y: 13))
         saveButton.isEnabled = editor.isEditable && (1...4000).contains(length)
         let error = length > 4000 ? "Limit of 4,000 characters" : failure
-        status.stringValue = menuText(editor.isEditable ? (error ?? "Only on this Mac") : "Saving…")
+        status.stringValue = menuText(editor.isEditable ? (error ?? (prepare ? "" : "Only on this Mac")) : "Saving…")
         status.textColor = error == nil ? .secondaryLabelColor : .systemRed
-        status.sizeToFit()
-        status.setFrameOrigin(NSPoint(x: 16, y: round(saveButton.frame.midY - status.frame.height / 2)))
+        let width = notesButton.frame.minX - 26
+        let height = status.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 40)).height ?? 16
+        status.frame = NSRect(x: 16, y: round(saveButton.frame.midY - height / 2), width: width, height: height)
         targetPicker.isEnabled = editor.isEditable && targetPicker.numberOfItems > 1
     }
 
@@ -371,7 +401,12 @@ final class QuickNotePanel: NSPanel, NSTextViewDelegate {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // The menu-bar app has no Edit menu to handle standard text shortcuts.
-        if editor.isEditable && event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if prepareButton.isEnabled && flags == [.command, .shift] && event.charactersIgnoringModifiers?.lowercased() == "p" {
+            if !event.isARepeat { prepareButton.performClick(nil) }
+            return true
+        }
+        if editor.isEditable && flags == .command {
             switch event.charactersIgnoringModifiers {
             case "a": editor.selectAll(nil)
             case "c": editor.copy(nil)
@@ -395,20 +430,23 @@ final class QuickNotePanel: NSPanel, NSTextViewDelegate {
         let value = text
         guard editor.isEditable, !editor.hasMarkedText(), (1...4000).contains(value.utf16.count) else { return }
         let choice = target
-        let id = pending.flatMap { $0.text == value && $0.target == choice ? $0.id : nil } ?? UUID().uuidString.lowercased()
-        pending = (id, value, choice)
+        let prepare = choice != nil && choice == approvedTarget
+        let id = pending.flatMap { $0.text == value && $0.target == choice && $0.prepare == prepare ? $0.id : nil } ?? UUID().uuidString.lowercased()
+        pending = (id, value, choice, prepare)
         failure = nil
         editor.isEditable = false
         updateStatus()
         let reminder = choice.map { ["bundleId": $0.bundleId, "name": $0.name] }
         var body: [String: Any] = ["id": id, "text": value]
         if let reminder { body["remindIn"] = reminder }
+        if prepare { body["prepare"] = true }
         let req = localRequest("notes", method: "POST", body: body, timeout: 8)
         Task {
             defer {
                 if pending != nil && failure == nil { failure = "Save unconfirmed. Retry." }
                 editor.isEditable = true
                 updateStatus()
+                if pending == nil { onSaved?() }
             }
             guard req.value(forHTTPHeaderField: "x-echo-local")?.isEmpty == false,
                   let (data, response) = try? await URLSession.shared.data(for: req, delegate: NoRedirect()),
@@ -425,13 +463,20 @@ final class QuickNotePanel: NSPanel, NSTextViewDelegate {
                 }
                 return
             }
+            if prepare && note["preparation"] == nil {
+                // An older server saved the reminder. Retrying it as a new note would duplicate it.
+                failure = "Reminder saved. Preparation unavailable."
+            } else if prepare {
+                guard let job = note["preparation"] as? [String: Any], let status = job["status"] as? String,
+                      ["preparing", "ready", "failed"].contains(status) else { return }
+            } else if note["preparation"] != nil { return }
             pending = nil
+            approvedTarget = nil
             targetPicker.selectItem(at: 0)
             updateTargetDisplay()
             editor.string = ""
             editor.undoManager?.removeAllActions()
-            orderOut(nil)
-            onSaved?()
+            if failure == nil { orderOut(nil) }
         }
     }
 }
@@ -885,6 +930,14 @@ func menuText(_ english: String, _ arguments: CustomStringConvertible...) -> Str
 private let menuChinese = [
     "Never": "从未",
     "A note for %@": "%@ · 随手记",
+    "Echo’s draft · %@": "Echo 的草稿 · %@",
+    "Echo’s checklist · %@": "Echo 的清单 · %@",
+    "Echo’s question · %@": "Echo 的问题 · %@",
+    "Your note": "你的随手记",
+    "Copy draft": "复制草稿",
+    "Copy text": "复制内容",
+    "Echo is preparing this…": "Echo 正在准备…",
+    "Echo couldn’t prepare this. Your note is saved.": "未能完成准备，随手记已保留。",
     "%@ notes for %@": "%@ 条随手记 · %@",
     "Show note": "查看",
     "Next time": "下次提醒",
@@ -911,6 +964,11 @@ private let menuChinese = [
     "No reminder": "不提醒",
     "%@ (current app)": "%@（当前应用）",
     "Choose another app or turn off the reminder.": "请选择其他应用，或取消提醒。",
+    "Prepare for me": "帮我准备",
+    "Enter a note and choose an app first.": "请先写下随手记并选择应用。",
+    "On save, your configured model receives this note, the app name and any tone or support settings for a draft, checklist or question. It may run remotely. If no model is set, Echo tries Apple’s on-device model.": "保存后，Echo 会把这条随手记、应用名和已启用的语气及支持偏好发送给你配置的模型，准备草稿、清单或问题。模型可能在远程运行。如果没有配置模型，Echo 会尝试使用 Apple 的设备端模型。",
+    "Save & prepare  ⌘↩": "保存并准备  ⌘↩",
+    "Reminder saved. Preparation unavailable.": "提醒已保存，但未能启动准备。",
     "Save  ⌘↩": "保存  ⌘↩",
     "Only on this Mac": "仅存本机",
     "Saving…": "正在保存…",

@@ -39,6 +39,8 @@ enum NoteModel {
 
         let kinds = ["draft", "checklist", "question"]
         let schema = try GenerationSchema(root: .init(name: "Preparation", properties: [
+            .init(name: "needsDecision", description: "True only if the note explicitly says the user still has to make a choice. If true, ask them one question instead of drafting.",
+                  schema: .init(type: Bool.self)),
             .init(name: "kind", description: "Draft for a message, checklist for a task, question for an essential missing detail.",
                   schema: .init(name: "Kind", anyOf: kinds)),
             .init(name: "text", description: "Ready-to-use plain text without headings. Put each checklist step on its own line.",
@@ -48,7 +50,9 @@ enum NoteModel {
         let response = try await session.respond(to: prompt, schema: schema,
                                                  options: .init(sampling: .greedy, maximumResponseTokens: 420))
         guard response.content.isComplete else { return nil }
+        let needsDecision = try response.content.value(Bool.self, forProperty: "needsDecision")
         let kind = try response.content.value(String.self, forProperty: "kind")
+        guard !needsDecision || kind != "draft" else { return nil }
         let text = try response.content.value(String.self, forProperty: "text").trimmingCharacters(in: .whitespacesAndNewlines)
         guard kinds.contains(kind), (1...1200).contains(text.utf16.count),
               !text.unicodeScalars.contains(where: { $0.properties.isBidiControl ||

@@ -24,6 +24,7 @@ private final class BubblePollFixture: URLProtocol {
 private final class NoteFixture: URLProtocol {
     enum Reply { case full, invalidReminder, wrongApp, confirmed }
     static var reply = Reply.full
+    static var preparationStatus: String?
     static var attempts = [NSDictionary]()
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -35,8 +36,12 @@ private final class NoteFixture: URLProtocol {
         stream.open()
         defer { stream.close() }
         var note = try! JSONSerialization.jsonObject(with: stream) as! [String: Any]
-        precondition(note.count == (note["remindIn"] == nil ? 2 : 3) && UUID(uuidString: note["id"] as! String) != nil)
+        let preparing = note["prepare"] != nil
+        if preparing { precondition(note["prepare"] as? Bool == true && note["remindIn"] != nil) }
+        precondition(note.count == (preparing ? 4 : note["remindIn"] == nil ? 2 : 3) && UUID(uuidString: note["id"] as! String) != nil)
         Self.attempts.append(note as NSDictionary)
+        note.removeValue(forKey: "prepare")
+        if let status = Self.preparationStatus { note["preparation"] = ["status": status] }
         note["createdAt"] = Date().ISO8601Format()
         if Self.reply == .wrongApp { note["remindIn"] = ["bundleId": "test.wrong", "name": "Wrong app"] }
         let status = Self.reply == .full ? 409 : Self.reply == .invalidReminder ? 400 : 200
@@ -209,6 +214,81 @@ struct CompanionUITest {
         precondition(!panel.isVisible && panel.editor.string.isEmpty && picker.indexOfSelectedItem == 0)
         controller.applyProfileLanguage(["ok": true, "language": "en"])
         precondition(picker.title == "Remind me in…")
+        precondition(NoteFixture.attempts.allSatisfy { $0["prepare"] == nil })
+        let prepare = panel.prepareButton
+        func newDraft() {
+            controller.quickNote()
+            panel.prepareTargets(current: mail, running: [editor])
+            panel.editor.string = "Draft a reply about the deadline."
+            panel.editor.didChangeText()
+            precondition(!prepare.isEnabled && prepare.state == .off && panel.prepareDisclosure.isHidden)
+            selectApp(1)
+            precondition(prepare.isEnabled && prepare.state == .off && panel.status.stringValue == "Only on this Mac")
+        }
+        newDraft()
+        precondition(panel.performKeyEquivalent(with: key("P", code: 35, modifiers: [.command, .shift])))
+        precondition(prepare.state == .on && !panel.prepareDisclosure.isHidden && !panel.status.stringValue.contains("Only on"))
+        for word in ["this note", "app name", "configured model", "remote", "draft", "checklist", "question", "Apple’s on-device model"] {
+            precondition(panel.prepareDisclosure.stringValue.contains(word))
+        }
+        controller.applyProfileLanguage(["ok": true, "language": "zh-CN"])
+        precondition(prepare.state == .on && panel.prepareDisclosure.stringValue.contains("远程") && panel.status.stringValue != "仅存本机")
+        precondition(panel.prepareDisclosure.stringValue.contains("Apple 的设备端模型"))
+        controller.applyProfileLanguage(["ok": true, "language": "en"])
+        selectApp(2)
+        precondition(prepare.state == .off && panel.prepareDisclosure.isHidden)
+        prepare.performClick(nil)
+        panel.editor.string = "  \n"
+        panel.editor.didChangeText()
+        precondition(!prepare.isEnabled && prepare.state == .off && panel.prepareDisclosure.isHidden)
+        panel.editor.string = "Prepare a checklist."
+        panel.editor.didChangeText()
+        precondition(prepare.isEnabled && prepare.state == .off)
+        NoteFixture.reply = .full
+        panel.saveNote()
+        waitForSave()
+        let ordinary = NoteFixture.attempts.last!
+        precondition(ordinary["prepare"] == nil)
+        prepare.performClick(nil)
+        panel.saveNote()
+        precondition(!prepare.isEnabled && !panel.prepareDisclosure.isHidden)
+        waitForSave()
+        let requested = NoteFixture.attempts.last!
+        precondition(requested["prepare"] as? Bool == true && requested["id"] as? String != ordinary["id"] as? String)
+        precondition(prepare.state == .on && panel.editor.string == "Prepare a checklist." && saved == 2)
+        panel.cancelOperation(nil)
+        controller.quickNote()
+        panel.prepareTargets(current: mail, running: [mail])
+        precondition(prepare.state == .on && picker.selectedItem?.representedObject as? NoteTarget == editor)
+        NoteFixture.reply = .confirmed
+        NoteFixture.preparationStatus = "unexpected"
+        panel.saveNote()
+        waitForSave()
+        precondition(panel.isVisible && saved == 2 && prepare.state == .on && NoteFixture.attempts.last == requested)
+        NoteFixture.preparationStatus = "preparing"
+        panel.saveNote()
+        waitForSave()
+        precondition(NoteFixture.attempts.last == requested && saved == 3 && !panel.isVisible)
+        precondition(prepare.state == .off && panel.prepareDisclosure.isHidden && panel.editor.string.isEmpty)
+        for status in ["ready", "failed"] {
+            newDraft()
+            prepare.performClick(nil)
+            NoteFixture.preparationStatus = status
+            panel.saveNote()
+            waitForSave()
+            precondition(!panel.isVisible && prepare.state == .off && panel.editor.string.isEmpty)
+        }
+        newDraft()
+        panel.saveNote()
+        waitForSave()
+        precondition(panel.isVisible && !panel.editor.string.isEmpty && saved == 5, "Unexpected preparation cannot confirm an ordinary note")
+        prepare.performClick(nil)
+        NoteFixture.preparationStatus = nil
+        panel.saveNote()
+        waitForSave()
+        precondition(panel.isVisible && panel.status.stringValue.contains("Reminder saved") && panel.status.stringValue.contains("unavailable"))
+        precondition(saved == 6 && !panel.saveButton.isEnabled && prepare.state == .off && panel.editor.string.isEmpty)
+        panel.cancelOperation(nil)
         URLProtocol.unregisterClass(NoteFixture.self)
         let token = "test-'\"\\\n</script>😀"
         let authScript = OverlayController.miniAuthScript(origin: "http://127.0.0.1:8787", token: token)!
