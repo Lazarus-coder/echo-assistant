@@ -423,7 +423,10 @@ try {
   await saveConfig({ memory: { enabled: true, inject: true } })
   answer = async () => ({ message: 'Aurora has a migration draft.', quote: 'Aurora' })
   assert.equal((await proactiveTick()).message?.selection.anchorId, fact.id)
+  const { returnBrief } = await import('../lib/brief.mjs')
+  assert.match(JSON.stringify(await returnBrief()), /Aurora/)
   await saveConfig({ memory: { inject: false } })
+  assert.doesNotMatch(JSON.stringify(await returnBrief()), /Aurora/, 'Catch up must also respect revoked memory recall')
   assert.doesNotMatch(JSON.stringify(await proactiveStatus()), /Aurora/, 'revoked history and selection previews no longer expose source wording')
 
   await reset({ dream: { at: now(), loops: [loop], nudges: [otherTopic] } })

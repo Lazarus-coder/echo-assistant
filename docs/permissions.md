@@ -118,6 +118,8 @@ Echo compares each optional topic with up to 12 recent user messages from the la
 
 Active project memories can surface when memory and recall are enabled. Reference memories also need a matching user message. A fresh, permitted screen summary can reinforce a match. Recent usefulness votes count more than older ones. Silence and **Mark reviewed** have no effect on usefulness. The local comparison keeps no extra transcript or activity log. Only the selected evidence and enabled communication preferences go into the wording request. Background research has its own [permissions](#8-background-research).
 
+**Changing a memory.** Goals use the memory permission you give each goal, independently of ordinary chat recall. New drafts record a local identifier and content fingerprint for each memory used in preparation, including uncited inputs. If a memory changes, fades or is forgotten, Echo withholds dependent drafts from delivery, Catch up and subsequent model reads. For older drafts, Echo can check only the memory citations they saved. Previously saved chat and goal history remain accessible.
+
 ## 6. Files on disk
 
 Everything Echo knows lives under `data/` — `echo.env` (keys, `600`), conversations, memory (`MEMORY.md`, `observations.jsonl`, `working.jsonl`, `graph.json`, `forgetting.md`), uploads, `metrics.jsonl`, logs. You can read, back up, or delete any of it. Disk budgets for screenshots/images are enforced (`config.json → storage`), and *Settings → Privacy controls* has a one-click “forget everything”.

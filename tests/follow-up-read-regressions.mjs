@@ -9,10 +9,13 @@ process.env.ECHO_DATA_DIR = path.join(sandbox, 'data')
 process.env.ECHO_CONFIG = path.join(sandbox, 'config.json')
 process.env.ECHO_DRAFT_TEST_KEY = 'fixture-only'
 process.env.ECHO_DRAFT_TEST_URL = 'http://127.0.0.1:1/v1'
-const { saveConfig } = await import('../lib/config.mjs')
+const { saveConfig, P } = await import('../lib/config.mjs')
 const { writeState, createConversation, getConversation, readState } = await import('../lib/store.mjs')
 const { runTurn } = await import('../lib/chat.mjs')
 const { returnBrief } = await import('../lib/brief.mjs')
+const { appendObservation, applyOps, forgetById } = await import('../lib/memory.mjs')
+const { createCommitment, answerPreparation, prepareDueCommitments, pendingPreparations, markPreparationDelivered } = await import('../lib/commitments.mjs')
+const { proactivePreview, proactiveStatus, proactiveTick } = await import('../lib/proactive.mjs')
 const { buildToolRegistry } = await import('../lib/tools.mjs')
 const cfg = await saveConfig({
   upstream: { apiKeyEnv: 'ECHO_DRAFT_TEST_KEY', baseUrlEnv: 'ECHO_DRAFT_TEST_URL', defaultModel: 'fixture' },
@@ -161,6 +164,112 @@ try {
     await saveConfig({ search: { enabled: false } })
     assert.doesNotMatch((await read({ id: goal.id })).text, /09:00/)
     assert.doesNotMatch((await read({})).text, /有草稿待送达/)
+  })
+
+  await test('legacy drafts honor per-goal permission and stop surfacing when a cited memory changes', async () => {
+    await saveConfig({ proactive: { enabled: true, notify: false, quietHours: { start: '00:00', end: '00:00' } }, screen: { enabled: false } })
+    globalThis.fetch = async () => assert.fail('no provider needed for prepared work')
+    const fact = await appendObservation({ text: 'Private train preference', importance: 5 })
+    const allowed = { ...goal, scope: { memory: true } }
+    const legacy = { ...draft, trigger: 'requested', evidence: [{ id: 'memory1', source: 'memory:' + fact.id, excerpt: fact.text }],
+      delivery: { status: 'pending', expiresAt: new Date(Date.now() + 86400000).toISOString() } }
+    await writeState({ commitments: [{ ...goal, scope: { memory: false } }], preparations: [legacy] })
+    assert.deepEqual(await pendingPreparations(), [])
+    await writeState({ commitments: [allowed], preparations: [legacy] })
+    assert.equal((await read({ id: goal.id })).preparation.preparationId, draft.id)
+    assert.ok((await proactivePreview()).items.some((item) => item.source === 'preparation'))
+    assert.equal((await proactiveTick({ busyConversations: new Set(['main']) })).queued, true)
+    await applyOps([{ op: 'UPDATE', id: fact.id, text: 'A different train preference' }])
+    assert.deepEqual(await pendingPreparations(), [])
+    assert.equal(await markPreparationDelivered(draft.id, { conversationId: 'main', messageId: 'msg_hidden' }), null)
+    assert.doesNotMatch((await read({})).text, /有草稿待送达/)
+    assert.equal((await read({ id: goal.id })).preparation, undefined)
+    assert.ok((await returnBrief()).items.every((item) => item.kind !== 'drafts'))
+    assert.ok((await proactivePreview()).items.every((item) => item.source !== 'preparation'))
+    assert.equal((await proactiveTick()).acted, false)
+    assert.deepEqual((await readState()).proactive.queue, [])
+    await forgetById(fact.id)
+  })
+
+  const trip = { title: 'Plan a train trip', successCriteria: 'Choose a train for the trip' }
+  const reply = (stream = false) => {
+    const content = JSON.stringify({ title: 'Private route', content: 'Private train draft [goal1]', evidenceIds: ['goal1'], question: 'Private question?' })
+    if (!stream) return Response.json({ choices: [{ message: { content } }] })
+    return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
+  }
+
+  await test('uncited model inputs protect delivered questions, timeline and catch-up after forgetting', async () => {
+    await writeState({})
+    const fact = await appendObservation({ text: 'Choose a private train for the trip', importance: 5 })
+    const current = await createCommitment({ ...trip, scope: { memory: true } })
+    globalThis.fetch = async (_, options) => {
+      assert.ok(options.body.includes(fact.text))
+      return reply()
+    }
+    assert.equal((await prepareDueCommitments()).prepared.length, 1)
+    const [saved] = await pendingPreparations()
+    assert.deepEqual(saved.evidence.map((item) => item.id), ['goal1'])
+    assert.ok(!JSON.stringify(saved).includes(fact.text))
+    assert.equal((await proactiveTick()).message?.preparationId, saved.id)
+    assert.match(JSON.stringify(await returnBrief()), /Private train draft/)
+    assert.match(JSON.stringify(await proactiveStatus()), /Private train draft/)
+    await forgetById(fact.id)
+    assert.doesNotMatch(JSON.stringify(await returnBrief()), /Private/)
+    assert.doesNotMatch(JSON.stringify(await proactiveStatus()), /Private/)
+    assert.equal((await read({ id: current.id })).preparation, undefined)
+    assert.match((await getConversation('main')).messages.at(-1).content, /Private train draft/)
+  })
+
+  await test('an earlier question cannot reintroduce a forgotten memory into a new draft', async () => {
+    await writeState({})
+    const fact = await appendObservation({ text: 'Choose a private train for the trip', importance: 5 })
+    const current = await createCommitment({ ...trip, scope: { memory: true } })
+    globalThis.fetch = async () => reply()
+    const [preparationId] = (await prepareDueCommitments()).prepared
+    await answerPreparation(current.id, { preparationId, expectedRevision: current.revision, answer: 'Central station' })
+    await forgetById(fact.id)
+    let prompt
+    globalThis.fetch = async (_, options) => { prompt = options.body; return reply() }
+    assert.equal((await prepareDueCommitments()).prepared.length, 1)
+    assert.doesNotMatch(prompt, /Private question|private train|Central station/)
+  })
+
+  await test('batch checks share one memory read, including the catch-up fact count', async (t) => {
+    const fact = await appendObservation({ text: 'Notes on travel preferences' })
+    const active = Array.from({ length: 12 }, (_, i) => ({ ...goal, scope: { memory: true }, id: 'goal_' + i, preparation: { state: 'ready', artifactId: 'prep_' + i } }))
+    const saved = active.map((entry) => ({ ...draft, id: entry.preparation.artifactId, commitmentId: entry.id,
+      evidence: [{ source: 'memory:' + fact.id, excerpt: fact.text }], delivery: { status: 'pending', expiresAt: new Date(Date.now() + 86400000).toISOString() } }))
+    await writeState({ commitments: active, preparations: saved })
+    const spy = t.mock.method(fs, 'readFile')
+    const reads = () => spy.mock.calls.filter((call) => call.arguments[0] === P.memoryObs).length
+    assert.equal((await pendingPreparations()).length, saved.length)
+    assert.equal(reads(), 1)
+    assert.equal((await returnBrief({ since: '2000-01-01' })).items.find((item) => item.kind === 'drafts').count, saved.length)
+    assert.equal(reads(), 2)
+    await forgetById(fact.id)
+  })
+
+  await test('forgetting during a source read or a model call prevents stale preparation', async () => {
+    for (const stage of ['source', 'model', 'research']) {
+      await writeState({})
+      const fact = await appendObservation({ text: 'Choose a private train for the trip', importance: 5 })
+      const urls = stage === 'source' ? ['https://8.8.8.8/fixture'] : []
+      await createCommitment({ ...trip, scope: { memory: true, urls, research: stage === 'research' } })
+      const calls = []
+      globalThis.fetch = async (url, options) => {
+        calls.push(String(url))
+        await forgetById(fact.id)
+        if (String(url) === urls[0]) return new Response('<p>Timetable</p>', { headers: { 'content-type': 'text/html' } })
+        assert.ok(options.body.includes(fact.text))
+        return reply(stage === 'research')
+      }
+      const result = await prepareDueCommitments()
+      assert.equal(calls.length, 1, stage)
+      if (stage === 'source') assert.deepEqual(calls, urls)
+      assert.equal(result.discarded, 1, stage)
+      assert.equal(result.prepared.length, 0, stage)
+      assert.equal((await readState()).preparations.length, 0, stage)
+    }
   })
 } finally {
   globalThis.fetch = originalFetch
