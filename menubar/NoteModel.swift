@@ -17,9 +17,10 @@ enum NoteModel {
             } catch {
                 // Errors, including refusals, can contain private input or generated text.
             }
+            exit(EXIT_FAILURE)
         }
         #endif
-        exit(EXIT_FAILURE)
+        exit(EX_UNAVAILABLE)
     }
 
     #if canImport(FoundationModels) && arch(arm64)
@@ -35,8 +36,8 @@ enum NoteModel {
         let ahead = input["mode"] == "ahead"
         guard input.count == (ahead ? 3 : 2),
               let instruction = input["instruction"], !instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let prompt = input["prompt"], !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              SystemLanguageModel.default.isAvailable else { return nil }
+              let prompt = input["prompt"], !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard SystemLanguageModel.default.isAvailable else { exit(EX_UNAVAILABLE) }
 
         let kinds = ahead ? ["draft", "checklist", "skip"] : ["draft", "checklist", "question"]
         let schema = try GenerationSchema(root: .init(name: "Preparation", properties: [
@@ -53,7 +54,10 @@ enum NoteModel {
         guard response.content.isComplete else { return nil }
         let needsDecision = try response.content.value(Bool.self, forProperty: "needsDecision")
         let kind = try response.content.value(String.self, forProperty: "kind")
-        guard kind != "skip", !needsDecision || (!ahead && kind != "draft") else { return nil }
+        if ahead && (kind == "skip" || needsDecision) {
+            return try JSONEncoder().encode(["kind": "skip", "text": ""])
+        }
+        guard !needsDecision || kind == "question" else { return nil }
         let text = try response.content.value(String.self, forProperty: "text").trimmingCharacters(in: .whitespacesAndNewlines)
         guard kinds.contains(kind), (1...1200).contains(text.utf16.count),
               !text.unicodeScalars.contains(where: { $0.properties.isBidiControl ||

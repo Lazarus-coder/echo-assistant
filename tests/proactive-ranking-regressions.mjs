@@ -65,6 +65,17 @@ test('ahead requires a fresh, open task and independent permitted signals', () =
   assert.equal(side({ ...research, enabledAt: ago(0) }), null)
 })
 
+test('in-progress work survives negated completion while a cancellation still takes priority', () => {
+  const facts = [{ ...action, text: 'I’m drafting the Aurora workshop invitation' }]
+  const latest = text => ahead({ facts, turns: [turn(1), turn(0, 'Aurora workshop invitation ' + text)] })
+  for (const text of ['not sent yet', 'not yet completed', 'I haven’t finished']) assert.equal(latest(text).reason, 'recurring')
+  for (const text of ['not sent yet, cancel it', 'hold off', 'I’m not going to send it', 'already sent']) assert.equal(latest(text), null)
+  const chinese = [{ ...action, text: '我在给设计周团队写邮件' }]
+  const reply = text => ahead({ facts: chinese, turns: [turn(1, '设计周团队'), turn(0, '设计周团队' + text)] })
+  assert.equal(reply('的邮件还没发').reason, 'recurring')
+  assert.equal(reply('的邮件先别发'), null)
+})
+
 test('ahead cannot infer a task from a single, stale, blocked or repeated screen sample', () => {
   for (const screen of [activity(last), activity({ ...first, id: last.id }, last), activity({ ...first, excerpt: last.excerpt }, last),
     activity({ ...first, observedAt: ago(1.5 / 1440) }, last), activity({ ...first, observedAt: ago(40 / 1440) }, last),
