@@ -112,6 +112,12 @@ xcode-select --install      # only if you want the menu-bar app and lack swiftc
 - Before sharing the listener, set a password with `./bin/echo passwd`, then enable authentication with `./bin/echo auth on`. Sessions are HttpOnly + SameSite=Strict; write requests additionally require a custom header that cross-site pages cannot forge.
 - For phone access, enable password protection, set `"bind": "all"` in `config.json` and restart Echo. An explicit `ECHO_BIND` overrides the saved value.
 
+### How topics are ranked
+
+Echo compares each optional topic with up to 12 recent user messages from the last 80 turns of Main chat, using the first 500 characters of each message from the past 14 days. With chat discovery enabled, it can also compare the most recently used chat within the past seven days, from activation onward. Each match must come from a single message. A second day of interest adds weight. Repetition in one sitting counts once.
+
+Active project memories can surface when memory and recall are enabled. Reference memories also need a matching user message. A fresh, permitted screen summary can reinforce a match. Recent usefulness votes count more than older ones. Silence and **Mark reviewed** have no effect on usefulness. The local comparison keeps no extra transcript or activity log. Only the selected evidence and enabled communication preferences go into the wording request. Background research has its own [permissions](#8-background-research).
+
 ## 6. Files on disk
 
 Everything Echo knows lives under `data/` — `echo.env` (keys, `600`), conversations, memory (`MEMORY.md`, `observations.jsonl`, `working.jsonl`, `graph.json`, `forgetting.md`), uploads, `metrics.jsonl`, logs. You can read, back up, or delete any of it. Disk budgets for screenshots/images are enforced (`config.json → storage`), and *Settings → Privacy controls* has a one-click “forget everything”.
