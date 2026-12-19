@@ -38,6 +38,22 @@ test('recent, recurring user interests outweigh a one-day burst and fade over ti
   assert.equal(rank([turn(0, '帮我确认设计周报名')], { facts: [{ ...project, text: '设计周报名' }] }).chosen.selection.anchorId, project.id)
 })
 
+test('distinctive details rank the right workshop ahead of a thousand generic matches', () => {
+  const facts = Array.from({ length: 1000 }, (_, i) => ({
+    ...project, id: 'building_' + i, text: 'Visit building ' + i + ' for the design workshop sometime this autumn',
+    kind: i % 5 === 0 ? 'project' : 'reference', last_seen: ago(i % 28), importance: 3,
+  }))
+  const turns = [turn(0, 'Design workshop at building 500'), turn(1, 'Can we book the design workshop in building 500?')]
+  const result = rank(turns, { facts })
+  assert.equal(result.chosen.selection.anchorId, 'building_500')
+  assert.equal(rank(turns, { facts: facts.reverse(), preview: true }).options[0].selection.anchorId, 'building_500')
+  const ignored = { ...project, text: 'Design workshop in building 500' }
+  for (const change of [{ status: 'deleted' }, { last_seen: ago(31) }, { kind: 'user' }]) {
+    const extra = { ...ignored, ...change }
+    assert.equal(rank(turns, { facts: [...facts, extra] }).selection.score, result.selection.score)
+  }
+})
+
 test('only a permitted fresh screen can reinforce an existing topic, never unlock a private reference', () => {
   const screen = { app: 'Editor', freshness: 'fresh', evidence: [{ id: 'frame', excerpt: 'Aurora workshop PRIVATE SCREEN TEXT' }] }
   const result = rank([], { screen })
